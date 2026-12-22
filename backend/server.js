@@ -3,6 +3,8 @@ process.env.TZ = process.env.TZ || 'Europe/Istanbul';
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const path = require('path');
 const { spawn } = require('child_process');
 require('dotenv').config();
@@ -15,7 +17,18 @@ const IdempotencyKey = require('./models/IdempotencyKey');
 
 const app = express();
 app.use(requestContext());
+app.use(helmet());
 app.use(cors());
+
+const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 500,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Çok fazla istek gönderildi, lütfen daha sonra tekrar deneyin.', code: 'RATE_LIMIT_EXCEEDED' }
+});
+app.use('/api/', limiter);
+
 app.use(express.json({ limit: '1mb' }));
 app.use(idempotency({ store: createMongoStore({ model: IdempotencyKey }) }));
 
