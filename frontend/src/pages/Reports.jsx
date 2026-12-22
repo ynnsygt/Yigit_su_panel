@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { BarChart3, ChevronLeft, ChevronRight, FileDown, TrendingUp, Wallet, CreditCard, Package } from 'lucide-react';
-import { LoadingSpinner, ErrorState, Toast } from '../components/shared';
+import { LoadingSpinner, ErrorState, Toast, PaymentMethodsBarChart, FinancialComparisonChart } from '../components/shared';
 import { useToast } from '../hooks/useToast';
 import { API_URL } from '../config';
 import { getLocalDateString } from '../utils/appHelpers';
@@ -149,6 +149,27 @@ const Reports = () => {
             <StatCard title="Tahsilatlar" value={s.totalCollections} icon={<Wallet size={18} />} color="green" />
             <StatCard title="Toplu Satış Nakit" value={s.bulkCashSales} icon={<Wallet size={18} />} color="purple" />
             <StatCard title="Toplu Satış Borç" value={s.bulkDebtSales} hint="Açık alacak" icon={<CreditCard size={18} />} color="orange" />
+          </div>
+
+          {/* Gelişmiş Görsel Grafik Analitikleri */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+            <div className="bg-gray-800 rounded-xl border border-gray-700 p-5 shadow-lg">
+              <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <BarChart3 size={20} className="text-blue-400" /> Ödeme Yöntemleri Dağılım Grafiği
+              </h2>
+              <PaymentMethodsBarChart data={summaryData?.breakdown?.paymentMethods || {}} />
+            </div>
+            <div className="bg-gray-800 rounded-xl border border-gray-700 p-5 shadow-lg">
+              <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <TrendingUp size={20} className="text-emerald-400" /> Finansal Karşılaştırma Grafiği
+              </h2>
+              <FinancialComparisonChart
+                revenue={s.totalRevenue || 0}
+                cost={s.totalCost || 0}
+                profit={s.netProfit || 0}
+                expenses={s.totalExpenses || 0}
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
