@@ -6,6 +6,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const fs = require('fs');
 const { spawn } = require('child_process');
 require('dotenv').config();
 const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
@@ -120,6 +121,16 @@ app.get('/api/health', (req, res) => {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Bilinmiyor'
     });
 });
+
+// --- STATİK DOSYA SUNUMU (Üretim / Frontend Build) ---
+const frontendDist = path.join(__dirname, '../frontend/dist');
+if (fs.existsSync(frontendDist)) {
+    app.use(express.static(frontendDist));
+    app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api/')) return next();
+        res.sendFile(path.join(frontendDist, 'index.html'));
+    });
+}
 
 app.use(notFoundHandler);
 app.use(errorHandler);
