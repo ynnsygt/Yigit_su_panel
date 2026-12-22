@@ -8,6 +8,7 @@ const OrderSchema = new mongoose.Schema({
       productId: String,
       quantity: Number,
       price: Number,
+      unitCost: Number,
       total: Number 
   }],
   totalAmount: Number,
@@ -18,5 +19,8 @@ const OrderSchema = new mongoose.Schema({
 });
 
 OrderSchema.index({ date: -1 });
+OrderSchema.index({ customerId: 1, date: -1 });
+OrderSchema.index({ status: 1, paymentMethod: 1 });
+OrderSchema.index({ customerId: 1, status: 1, paymentMethod: 1 });
 
 module.exports = mongoose.model('Order', OrderSchema);

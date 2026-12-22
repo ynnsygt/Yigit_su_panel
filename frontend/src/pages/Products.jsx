@@ -4,61 +4,72 @@ import { Plus, Trash2, FileDown, AlertOctagon } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { validateRequired, validateAmount } from '../utils/appHelpers';
-import { formatCurrencyForExcel } from '../utils/excelExporter';
-import { generateSectionedExcel, addSummarySection } from '../utils/excelTemplates';
-import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader } from '../components/shared';
+import { formatCurrencyForExcel } from '../utils/formatters';
+import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
+import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
+import { getApiErrorMessage } from '../utils/apiError';
 import ProductCard from '../components/ProductCard';
 import { API_URL } from '../config';
 
 const Products = () => {
   const [products, setProducts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [newProduct, setNewProduct] = useState({ name: '', stock: '', unitPrice: '', salePrice: '' });
   const [showForm, setShowForm] = useState(false);
-  const { toast, show: showToast } = useToast();
+  const { toast, show: showToast, close: closeToast } = useToast();
   const { confirmation: deleteModal, request: requestDelete, confirm: confirmDelete, cancel: cancelDelete } = useConfirmation();
   const [wasteModal, setWasteModal] = useState({ show: false, product: null });
   const [wasteData, setWasteData] = useState({ quantity: '', reason: 'Bozuk/Kırık' });
 
   const fetchProducts = useCallback(async () => { 
     setIsLoading(true); 
+    setLoadError('');
     try { 
       const res = await axios.get(`${API_URL}/api/products`); 
       setProducts(res.data); 
     } catch (error) { 
       console.error("Hata:", error);
-      showToast("Ürünler yüklenemedi", 'error');
+      setLoadError(getApiErrorMessage(error, 'Ürünler yüklenemedi'));
     } finally { 
       setIsLoading(false); 
     } 
-  }, [showToast]);
+  }, []);
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
   
   const handleUpdateProduct = async (id, updatedData, successMsg = "Güncelleme başarılı") => { 
+    if (isSubmitting) return;
+    setIsSubmitting(true);
     try { 
       await axios.put(`${API_URL}/api/products/${id}`, updatedData); 
       fetchProducts(); 
       showToast(successMsg, 'success'); 
-    } catch { 
-      showToast("İşlem başarısız", 'error'); 
-    } 
+    } catch (error) { 
+      showToast(getApiErrorMessage(error, "İşlem başarısız"), 'error'); 
+    } finally {
+      setIsSubmitting(false);
+    }
   };
   
   const handleDeleteProduct = async () => {
-    if (!deleteModal.id) return;
+    if (!deleteModal.id || isSubmitting) return;
+    setIsSubmitting(true);
     try { 
       await axios.delete(`${API_URL}/api/products/${deleteModal.id}`); 
       fetchProducts(); 
       showToast("Ürün silindi", 'success'); 
-    } catch { 
-      showToast("Silme işlemi başarısız!", 'error'); 
+    } catch (error) { 
+      showToast(getApiErrorMessage(error, "Silme işlemi başarısız!"), 'error'); 
     } finally { 
+      setIsSubmitting(false);
       cancelDelete(); 
     }
   };
   
   const handleAddProduct = async (e) => { 
     e.preventDefault();
+    if (isSubmitting) return;
     const name = newProduct.name.trim();
     const salePrice = parseFloat(newProduct.salePrice);
     const unitPrice = parseFloat(newProduct.unitPrice || 0);
@@ -76,6 +87,7 @@ const Products = () => {
       return; 
     }
     
+    setIsSubmitting(true);
     try { 
       await axios.post(`${API_URL}/api/products`, { ...newProduct, name, salePrice, unitPrice }); 
       setShowForm(false); 
@@ -83,8 +95,10 @@ const Products = () => {
       fetchProducts(); 
       showToast("Ürün ekleme başarılı", 'success'); 
     } catch (error) { 
-      showToast(error.response?.data?.error || "Ürün ekleme başarısız", 'error'); 
-    } 
+      showToast(getApiErrorMessage(error, "Ürün ekleme başarısız"), 'error'); 
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleReportWaste = (product) => { 
@@ -93,10 +107,12 @@ const Products = () => {
   };
   
   const submitWasteReport = async () => {
+    if (isSubmitting) return;
     if (!validateAmount(wasteData.quantity, 0)) { 
       showToast("Geçerli bir adet giriniz", "error"); 
       return; 
     }
+    setIsSubmitting(true);
     try { 
       await axios.post(`${API_URL}/api/products/waste`, { 
         productId: wasteModal.product._id, 
@@ -107,7 +123,9 @@ const Products = () => {
       fetchProducts(); 
       showToast("Zayi bildirimi ve gider kaydı yapıldı", "success"); 
     } catch (err) { 
-      showToast(err.response?.data?.error || "İşlem başarısız", "error"); 
+      showToast(getApiErrorMessage(err, "İşlem başarısız"), "error"); 
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -141,19 +159,14 @@ const Products = () => {
       addSummarySection(summaryRows)
     ];
 
-    const success = generateSectionedExcel(sections, 'Ürünler', 'urunler');
-    if (success) {
-      setTimeout(() => showToast('Excel dosyası indirildi', 'success'), 500);
-    } else {
-      showToast('Excel indirme başarısız', 'error');
-    }
+    exportSectionedExcelWithToast(sections, 'Ürünler', 'urunler', showToast);
   };
 
   if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
   return (
     <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
-      {toast && <Toast message={toast.message} type={toast.type} onClose={() => showToast(null)} />}
+      {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
       <PrintHeader title="STOK DURUM RAPORU" />
       <ConfirmationModal isOpen={deleteModal.show} message="Bu ürünü silmek istediğinize emin misiniz? Bu işlem geri alınamaz." onConfirm={() => confirmDelete(handleDeleteProduct)} onCancel={cancelDelete}/>
       
@@ -164,6 +177,11 @@ const Products = () => {
           <button onClick={() => setShowForm(!showForm)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 shadow-lg"><Plus size={20} /> Yeni Ürün Ekle</button>
         </div>
       </div>
+      {loadError && (
+        <div className="mb-6 no-print">
+          <ErrorState message={loadError} onRetry={fetchProducts} />
+        </div>
+      )}
       {showForm && (
         <div className="bg-gray-800 p-6 rounded-xl mb-8 border border-gray-600 shadow-2xl animate-fade-in-down no-print">
           <form onSubmit={handleAddProduct} className="flex gap-4 items-end flex-wrap">
@@ -171,13 +189,17 @@ const Products = () => {
             <div className="w-28"><label className="text-xs text-gray-400 block mb-1">Stok</label><input type="number" required className="bg-gray-700 text-white p-2 rounded w-full border border-gray-600 outline-none" value={newProduct.stock} onChange={e => setNewProduct({...newProduct, stock: e.target.value})} /></div>
             <div className="w-32"><label className="text-xs text-gray-400 block mb-1">Birim Fiyat</label><input type="number" required className="bg-gray-700 text-white p-2 rounded w-full border border-gray-600 outline-none" value={newProduct.unitPrice} onChange={e => setNewProduct({...newProduct, unitPrice: e.target.value})} /></div>
             <div className="w-32"><label className="text-xs text-blue-300 block mb-1 font-bold">Satış Fiyatı</label><input type="number" required className="bg-gray-700 text-white p-2 rounded w-full border border-blue-500/50 outline-none font-bold" value={newProduct.salePrice} onChange={e => setNewProduct({...newProduct, salePrice: e.target.value})} /></div>
-            <button type="submit" className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded h-[42px] font-medium flex-grow md:flex-grow-0">Kaydet</button>
+            <button type="submit" disabled={isSubmitting} className="bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-6 py-2 rounded h-[42px] font-medium flex-grow md:flex-grow-0">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button>
           </form>
         </div>
       )}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 print:grid-cols-3 print:gap-4">
-        {products.map((product) => (<ProductCard key={product._id} product={product} onUpdateProduct={handleUpdateProduct} onDeleteProduct={requestDelete} onReportWaste={handleReportWaste} />))}
-      </div>
+      {products.length === 0 ? (
+        <div className="bg-gray-800 rounded-xl border border-gray-700 p-10 text-center text-gray-400">Henüz ürün eklenmemiş.</div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 print:grid-cols-3 print:gap-4">
+          {products.map((product) => (<ProductCard key={product._id} product={product} onUpdateProduct={handleUpdateProduct} onDeleteProduct={requestDelete} onReportWaste={handleReportWaste} />))}
+        </div>
+      )}
       {wasteModal.show && wasteModal.product && (
           <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[200] animate-fade-in no-print">
             <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 shadow-2xl max-w-sm w-full text-center">
@@ -190,7 +212,7 @@ const Products = () => {
               </div>
               <div className="flex gap-3 justify-center mt-6">
                 <button onClick={() => setWasteModal({ show: false, product: null })} className="flex-1 px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg font-medium">İptal</button>
-                <button onClick={submitWasteReport} className="flex-1 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-bold">Kaydet</button>
+                <button onClick={submitWasteReport} disabled={isSubmitting} className="flex-1 px-4 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-lg font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button>
               </div>
             </div>
           </div>

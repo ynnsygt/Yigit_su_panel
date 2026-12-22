@@ -1,0 +1,106 @@
+const mongoose = require('mongoose');
+const fs = require('fs');
+const path = require('path');
+require('dotenv').config();
+
+const Product = require('./models/Product');
+const Customer = require('./models/Customer');
+const Order = require('./models/Order');
+const Payment = require('./models/Payment');
+const Expense = require('./models/Expense');
+const BulkSale = require('./models/BulkSale');
+const { parseBackupFile, restoreBackupData } = require('./utils/backupHelpers');
+
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
+const BACKUP_DIR = path.join(__dirname, 'backups');
+
+const models = {
+    products: Product,
+    customers: Customer,
+    orders: Order,
+    payments: Payment,
+    expenses: Expense,
+    bulkSales: BulkSale
+};
+
+const parseArgs = (argv) => {
+    const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
+    const fileArg = argv.find((arg) => !arg.startsWith('--'));
+    return {
+        filePath: fileArg,
+        latest: flags.has('--latest') || !fileArg,
+        dryRun: flags.has('--dry-run'),
+        replace: flags.has('--replace'),
+        confirmed: flags.has('--yes')
+    };
+};
+
+const findLatestBackup = () => {
+    if (!fs.existsSync(BACKUP_DIR)) return null;
+    const files = fs.readdirSync(BACKUP_DIR)
+        .filter((file) => file.startsWith('backup_') && file.endsWith('.json'))
+        .sort()
+        .reverse();
+    return files.length > 0 ? path.join(BACKUP_DIR, files[0]) : null;
+};
+
+async function restoreDatabase() {
+    let exitCode = 0;
+    const args = parseArgs(process.argv.slice(2));
+    const filePath = args.latest ? findLatestBackup() : args.filePath;
+
+    if (!filePath) {
+        console.error('❌ Yedek dosyası bulunamadı. Kullanım: node restore-database.js <dosya> [--dry-run] [--replace] [--yes]');
+        process.exit(1);
+    }
+
+    const { payload, verification } = parseBackupFile(filePath);
+
+    console.log(`📄 Yedek dosyası: ${filePath}`);
+    if (verification.warnings.length > 0) {
+        verification.warnings.forEach((warning) => console.warn(`⚠️ ${warning}`));
+    }
+    if (!verification.valid) {
+        verification.errors.forEach((error) => console.error(`❌ ${error}`));
+        process.exit(1);
+    }
+
+    console.log('✅ Yedek bütünlük doğrulaması başarılı');
+    Object.entries(verification.counts).forEach(([name, count]) => {
+        console.log(`   - ${name}: ${count} kayıt`);
+    });
+
+    if (args.dryRun || !args.confirmed) {
+        if (args.dryRun) {
+            await restoreBackupData({ payload, models, dryRun: true });
+            console.log('\n🔎 Dry-run tamamlandı, veritabanına yazılmadı.');
+        } else {
+            console.log('\nℹ️ Gerçek geri yükleme için --yes parametresini ekleyin.');
+        }
+        return;
+    }
+
+    try {
+        await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 5000 });
+        console.log('\n✅ MongoDB Bağlantısı Başarılı');
+        const restored = await restoreBackupData({
+            payload,
+            models,
+            replace: args.replace
+        });
+        console.log('\n✅ Geri yükleme tamamlandı:');
+        Object.entries(restored).forEach(([name, count]) => {
+            console.log(`   ✓ ${name}: ${count} kayıt`);
+        });
+    } catch (error) {
+        exitCode = 1;
+        console.error('❌ Geri yükleme hatası:', error.message);
+    } finally {
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.connection.close();
+        }
+        process.exit(exitCode);
+    }
+}
+
+restoreDatabase();

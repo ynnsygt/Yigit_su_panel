@@ -4,8 +4,17 @@
 
 import { exportSectionedToExcel } from './excelExporter';
 
-export const generateSectionedExcel = (sections, sheetName, fileName) =>
-  exportSectionedToExcel(sections, sheetName, fileName);
+export const exportSectionedExcelWithToast = (sections, sheetName, fileName, notify) => {
+  const success = exportSectionedToExcel(sections, sheetName, fileName);
+  if (typeof notify !== 'function') return success;
+
+  if (success) {
+    setTimeout(() => notify('Excel dosyası indirildi', 'success'), 500);
+  } else {
+    notify('Excel indirme başarısız', 'error');
+  }
+  return success;
+};
 
 const normalizeRows = (data) => {
   if (!data) return [];

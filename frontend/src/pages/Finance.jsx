@@ -1,11 +1,15 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Plus, FileDown, Wallet, Filter, TrendingUp, TrendingDown, CreditCard, Tag, DollarSign, Edit2, Trash2, ShoppingCart } from 'lucide-react';
-import { LoadingSpinner, Toast, PrintHeader, ConfirmationModal } from '../components/shared';
+import { LoadingSpinner, Toast, PrintHeader, ConfirmationModal, ErrorState } from '../components/shared';
+import { getApiErrorMessage } from '../utils/apiError';
+import { useServerClock } from '../hooks/useServerClock';
+import { useToast } from '../hooks/useToast';
+import { useConfirmation } from '../hooks/useConfirmation';
 import { API_URL } from '../config';
-import { formatCurrencyForExcel, formatDateForExcel } from '../utils/excelExporter';
-import { generateSectionedExcel, addSummarySection } from '../utils/excelTemplates';
+import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { getLocalDateString } from '../utils/appHelpers';
+import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
 
 const EXPENSE_CATEGORIES = [
   'Ürün Alımı',
@@ -21,9 +25,23 @@ const EXPENSE_CATEGORIES = [
 ];
 
 const Finance = () => {
+    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate } = useServerClock();
+    const { toast, show: showToastMessage, close: closeToast } = useToast();
+    const {
+        confirmation: deleteModal,
+        request: requestDeleteTransaction,
+        confirm: confirmDeleteTransactionAction,
+        cancel: cancelDeleteTransaction
+    } = useConfirmation();
     const [isLoading, setIsLoading] = useState(true);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const [stats, setStats] = useState({ 
-        totalSales: 0, 
+        totalSales: 0,
+        grossSales: 0,
+        cashInflow: 0,
+        bulkCashSales: 0,
+        bulkDebtSales: 0,
         totalExpense: 0, 
         totalOutstandingDebt: 0, 
         netProfit: 0, 
@@ -34,124 +52,64 @@ const Finance = () => {
         unitCost: 0,
         totalQuantity: 0
     });
-    const [startDate, setStartDate] = useState(getLocalDateString());
-    const [endDate, setEndDate] = useState(getLocalDateString());
     const [categoryFilter, setCategoryFilter] = useState('all'); 
     const [showExpenseModal, setShowExpenseModal] = useState(false);
     const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel' });
-    const [toast, setToast] = useState(null);
-    const [serverOffsetMs, setServerOffsetMs] = useState(0);
     const [editModal, setEditModal] = useState({ show: false, transaction: null });
     const [editData, setEditData] = useState({ title: '', amount: '', category: 'Genel', method: 'Nakit', description: '', date: '' });
-    const [deleteModal, setDeleteModal] = useState({ show: false, transaction: null });
 
-    const showToastMessage = (message, type) => setToast({ message, type });
-
-    const fetchStats = useCallback(async ({ startDate: rangeStart, endDate: rangeEnd, category, cacheBuster } = {}) => {
+    const fetchStats = useCallback(async ({ startDate: rangeStart, endDate: rangeEnd, category } = {}) => {
         setIsLoading(true);
+        setLoadError('');
         try { 
             let url = `${API_URL}/api/finance/stats?category=${category}`;
             if (rangeStart && rangeEnd) { url += `&startDate=${rangeStart}&endDate=${rangeEnd}`; }
-            if (cacheBuster) { url += `&_=${cacheBuster}`; }
             const res = await axios.get(url); 
             setStats(res.data); 
         } catch(err) { 
-            console.error(err); 
+            console.error(err);
+            setLoadError(getApiErrorMessage(err, 'Finans verileri yüklenemedi'));
         } finally { 
             setIsLoading(false); 
         }
     }, []);
     
-        useEffect(() => { fetchStats({ startDate, endDate, category: categoryFilter }); }, [fetchStats, startDate, endDate, categoryFilter]);
-
-        useEffect(() => {
-            const initServerTime = async () => {
-                try {
-                    const res = await axios.get(`${API_URL}/api/system/time`);
-                    const serverNow = new Date(res.data.now);
-                    const clientNow = new Date();
-                    const offset = serverNow.getTime() - clientNow.getTime();
-                    setServerOffsetMs(offset);
-                    const serverDate = res.data.date || getLocalDateString(serverNow);
-                    setStartDate(serverDate);
-                    setEndDate(serverDate);
-                    fetchStats({ startDate: serverDate, endDate: serverDate, category: 'all' });
-                } catch (err) {
-                    console.error(err);
-                }
-            };
-
-            initServerTime();
-        }, [fetchStats]);
-
-        useEffect(() => {
-            let timerId;
-            const scheduleMidnightReset = () => {
-                const serverNow = new Date(Date.now() + serverOffsetMs);
-                const nextMidnight = new Date(serverNow);
-                nextMidnight.setHours(24, 0, 0, 0);
-                const msUntilMidnight = nextMidnight.getTime() - serverNow.getTime();
-                timerId = setTimeout(() => {
-                    const nowServer = new Date(Date.now() + serverOffsetMs);
-                    const today = getLocalDateString(nowServer);
-                    setStartDate(today);
-                    setEndDate(today);
-                    fetchStats({ startDate: today, endDate: today, category: categoryFilter });
-                    scheduleMidnightReset();
-                }, msUntilMidnight + 50);
-            };
-
-            scheduleMidnightReset();
-            return () => clearTimeout(timerId);
-        }, [serverOffsetMs, categoryFilter, fetchStats]);
-
-        useEffect(() => {
-            let timerId;
-            const scheduleMidnightReset = () => {
-                const now = new Date();
-                const nextMidnight = new Date(now);
-                nextMidnight.setHours(24, 0, 0, 0);
-                const msUntilMidnight = nextMidnight - now;
-                timerId = setTimeout(() => {
-                    const today = getLocalDateString();
-                    setStartDate(today);
-                    setEndDate(today);
-                    fetchStats({ startDate: today, endDate: today, category: categoryFilter });
-                    scheduleMidnightReset();
-                }, msUntilMidnight + 50);
-            };
-
-            scheduleMidnightReset();
-            return () => clearTimeout(timerId);
-        }, [categoryFilter, fetchStats]);
+    useEffect(() => {
+        if (!isTimeReady) return;
+        fetchStats({ startDate, endDate, category: categoryFilter });
+    }, [isTimeReady, startDate, endDate, categoryFilter, fetchStats]);
 
     const handleFilter = () => { 
         if (!startDate || !endDate) { showToastMessage("Lütfen başlangıç ve bitiş tarihlerini seçiniz.", "error"); return; }
         const start = new Date(startDate);
         const end = new Date(endDate);
         if (start > end) { showToastMessage("Başlangıç tarihi bitiş tarihinden sonra olamaz.", "error"); return; }
-        fetchStats({ startDate, endDate, category: categoryFilter, cacheBuster: Date.now() }); 
+        fetchStats({ startDate, endDate, category: categoryFilter }); 
     };
     
     const handleAddExpense = async () => {
+        if (isSubmitting) return;
         const title = newExpense.title.trim();
         const amount = parseFloat(newExpense.amount);
         if(!title || !newExpense.amount || isNaN(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
+        setIsSubmitting(true);
         try { 
             await axios.post(`${API_URL}/api/expenses`, { ...newExpense, title }); 
             setShowExpenseModal(false); 
             setNewExpense({ title: '', amount: '', category: 'Genel' }); 
-            fetchStats({ startDate, endDate, category: categoryFilter, cacheBuster: Date.now() }); 
+            fetchStats({ startDate, endDate, category: categoryFilter }); 
             showToastMessage("Gider ekleme başarılı", 'success'); 
         } catch(err) { 
-            showToastMessage(err.response?.data?.error || "Gider ekleme başarısız", 'error'); 
+            showToastMessage(getApiErrorMessage(err, "Gider ekleme başarısız"), 'error'); 
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
     const isEditableTransaction = (t) => ['expense', 'payment', 'manual-debt'].includes(t?.sourceType);
 
     const openEditModal = (t) => {
-        const dateValue = t?.date ? new Date(t.date).toISOString().split('T')[0] : '';
+        const dateValue = t?.date ? getLocalDateString(new Date(t.date)) : '';
         setEditData({
             title: t?.sourceType === 'expense' ? t.desc : '',
             amount: t?.amount || '',
@@ -169,11 +127,13 @@ const Finance = () => {
     };
 
     const handleEditSave = async () => {
+        if (isSubmitting) return;
         const t = editModal.transaction;
         if (!t) return;
         const amount = parseFloat(editData.amount);
         if (isNaN(amount) || amount <= 0) { showToastMessage('Lütfen geçerli bir tutar giriniz', 'error'); return; }
 
+        setIsSubmitting(true);
         try {
             if (t.sourceType === 'expense') {
                 const title = editData.title.trim();
@@ -196,16 +156,20 @@ const Finance = () => {
                 });
             }
             closeEditModal();
-            fetchStats({ startDate, endDate, category: categoryFilter, cacheBuster: Date.now() });
+            fetchStats({ startDate, endDate, category: categoryFilter });
             showToastMessage('İşlem güncellendi', 'success');
         } catch (err) {
-            showToastMessage(err.response?.data?.error || 'İşlem güncellenemedi', 'error');
+            showToastMessage(getApiErrorMessage(err, 'İşlem güncellenemedi'), 'error');
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
-    const confirmDeleteTransaction = async () => {
-        const t = deleteModal.transaction;
+    const confirmDeleteTransaction = async (_id, transaction) => {
+        if (isSubmitting) return;
+        const t = transaction;
         if (!t) return;
+        setIsSubmitting(true);
         try {
             if (t.sourceType === 'expense') {
                 await axios.delete(`${API_URL}/api/expenses/${t.sourceId}`);
@@ -214,17 +178,17 @@ const Finance = () => {
             } else if (t.sourceType === 'manual-debt') {
                 await axios.delete(`${API_URL}/api/debts/manual/${t.sourceId}`);
             }
-            setDeleteModal({ show: false, transaction: null });
-            fetchStats({ startDate, endDate, category: categoryFilter, cacheBuster: Date.now() });
+            fetchStats({ startDate, endDate, category: categoryFilter });
             showToastMessage('İşlem silindi', 'success');
         } catch (err) {
             if (err.response?.status === 404) {
-                setDeleteModal({ show: false, transaction: null });
-                fetchStats({ startDate, endDate, category: categoryFilter, cacheBuster: Date.now() });
+                fetchStats({ startDate, endDate, category: categoryFilter });
                 showToastMessage('Kayıt zaten silinmiş olabilir', 'warning');
                 return;
             }
-            showToastMessage(err.response?.data?.error || 'İşlem silinemedi', 'error');
+            showToastMessage(getApiErrorMessage(err, 'İşlem silinemedi'), 'error');
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
@@ -239,9 +203,11 @@ const Finance = () => {
         new Date(t.date).toLocaleString('tr-TR')
       ]));
 
-      const karMarji = stats.netProfit > 0 && stats.totalSales > 0 ? Math.round((stats.netProfit/stats.totalSales)*100) + '%' : (stats.netProfit > 0 ? 'Kâr Var ✓' : 'Zarar ⚠️');
-      const gelirYuzdesi = Math.min((stats.totalSales / (stats.totalSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
-      const giderYuzdesi = Math.min((stats.totalExpense / (stats.totalSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
+      const grossSales = stats.grossSales ?? stats.totalSales ?? 0;
+      const cashInflow = stats.cashInflow ?? stats.totalSales ?? 0;
+      const karMarji = stats.netProfit > 0 && grossSales > 0 ? Math.round((stats.netProfit/grossSales)*100) + '%' : (stats.netProfit > 0 ? 'Kâr Var ✓' : 'Zarar ⚠️');
+      const gelirYuzdesi = Math.min((grossSales / (grossSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
+      const giderYuzdesi = Math.min((stats.totalExpense / (grossSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
       
       const dateRange = (startDate && endDate) 
         ? `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}`
@@ -249,17 +215,19 @@ const Finance = () => {
 
             const summaryRows = [
                 ['Tarih Aralığı', dateRange],
-                ['Toplam Satış', formatCurrencyForExcel(stats.dashboardTotalSales || 0)],
-                ['Toplam Gelir', formatCurrencyForExcel(stats.totalSales || 0)],
-        ['Toplam Gider', formatCurrencyForExcel(stats.totalExpense || 0)],
-        ['Açık Alacak', formatCurrencyForExcel(stats.totalOutstandingDebt || 0)],
-        ['Nakit Durum', formatCurrencyForExcel(stats.currentCash || 0)],
-        ['Net Kar', formatCurrencyForExcel(stats.netProfit || 0)],
-        ['Toplam Maliyet', formatCurrencyForExcel(stats.totalCost || 0)],
-        ['Gelir Oranı', gelirYuzdesi + '%'],
-        ['Gider Oranı', giderYuzdesi + '%'],
-        ['Finansal Sağlık (Kâr Marjı)', karMarji]
-      ];
+                ['Toplam Satış (Tahakkuk)', formatCurrencyForExcel(grossSales)],
+                ['Nakit Girişi', formatCurrencyForExcel(cashInflow)],
+                ['Toplu Satış Nakit', formatCurrencyForExcel(stats.bulkCashSales || 0)],
+                ['Toplu Satış Borç', formatCurrencyForExcel(stats.bulkDebtSales || 0)],
+                ['Toplam Gider', formatCurrencyForExcel(stats.totalExpense || 0)],
+                ['Açık Alacak', formatCurrencyForExcel(stats.totalOutstandingDebt || 0)],
+                ['Kasa Durumu', formatCurrencyForExcel(stats.currentCash || 0)],
+                ['Net Kar', formatCurrencyForExcel(stats.netProfit || 0)],
+                ['Toplam Maliyet', formatCurrencyForExcel(stats.totalCost || 0)],
+                ['Gelir Oranı', gelirYuzdesi + '%'],
+                ['Gider Oranı', giderYuzdesi + '%'],
+                ['Finansal Sağlık (Kâr Marjı)', karMarji]
+            ];
 
             const sections = [
                 {
@@ -270,24 +238,19 @@ const Finance = () => {
                 addSummarySection(summaryRows, { title: 'FİNANSAL ÖZET' })
             ];
 
-            const success = generateSectionedExcel(sections, 'Finans', 'finans');
-      if (success) {
-        setTimeout(() => showToastMessage('Excel dosyası indirildi', 'success'), 500);
-      } else {
-        showToastMessage('Excel indirme başarısız', 'error');
-      }
+            exportSectionedExcelWithToast(sections, 'Finans', 'finans', showToastMessage);
     };
 
     if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
     return (
         <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
-            {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+            {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
             <ConfirmationModal
                 isOpen={deleteModal.show}
                 message="Bu işlemi silmek istediğinize emin misiniz?"
-                onConfirm={confirmDeleteTransaction}
-                onCancel={() => setDeleteModal({ show: false, transaction: null })}
+                onConfirm={() => confirmDeleteTransactionAction(confirmDeleteTransaction)}
+                onCancel={cancelDeleteTransaction}
             />
             <PrintHeader title="FİNANSAL DURUM & GELİR/GİDER RAPORU" />
             <div className="flex justify-between items-end mb-8 no-print">
@@ -300,9 +263,14 @@ const Finance = () => {
                 </div>
             </div>
             
+            {loadError && (
+                <div className="mb-6 no-print">
+                    <ErrorState message={loadError} onRetry={() => fetchStats({ startDate, endDate, category: categoryFilter })} />
+                </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-4 mb-8">
-                <div className="bg-sky-900/20 p-5 rounded-xl border border-sky-500/30 shadow-[0_0_15px_rgba(56,189,248,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-sky-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Satış</span><div className="p-1.5 bg-sky-500/20 rounded-lg text-sky-300 no-print"><ShoppingCart size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.dashboardTotalSales ?? 0} ₺</div></div>
-                <div className="bg-blue-900/20 p-5 rounded-xl border border-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-blue-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Gelir</span><div className="p-1.5 bg-blue-500/20 rounded-lg text-blue-400 no-print"><TrendingUp size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalSales} ₺</div><div className="text-xs text-blue-200 mt-1">(Nakit Satış + Tahsilat)</div></div>
+                <div className="bg-sky-900/20 p-5 rounded-xl border border-sky-500/30 shadow-[0_0_15px_rgba(56,189,248,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-sky-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Satış</span><div className="p-1.5 bg-sky-500/20 rounded-lg text-sky-300 no-print"><ShoppingCart size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{(stats.grossSales ?? stats.totalSales ?? 0).toLocaleString('tr-TR')} ₺</div><div className="text-xs text-sky-200 mt-1">(Tahakkuk)</div></div>
+                <div className="bg-blue-900/20 p-5 rounded-xl border border-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-blue-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Nakit Girişi</span><div className="p-1.5 bg-blue-500/20 rounded-lg text-blue-400 no-print"><TrendingUp size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{(stats.cashInflow ?? stats.totalSales ?? 0).toLocaleString('tr-TR')} ₺</div><div className="text-xs text-blue-200 mt-1">(Nakit Satış + Tahsilat + Nakit Toplu Satış)</div></div>
                 <div className="bg-red-900/20 p-5 rounded-xl border border-red-500/30 shadow-[0_0_15px_rgba(239,68,68,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-red-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Gider</span><div className="p-1.5 bg-red-500/20 rounded-lg text-red-400 no-print"><TrendingDown size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalExpense} ₺</div></div>
                 <div className="bg-orange-900/20 p-5 rounded-xl border border-orange-500/30 shadow-[0_0_15px_rgba(249,115,22,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-orange-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Açık Alacak</span><div className="p-1.5 bg-orange-500/20 rounded-lg text-orange-400 no-print"><CreditCard size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalOutstandingDebt} ₺</div><div className="text-xs text-orange-200 mt-1">(Kalan Borç)</div></div>
                 <div className="bg-purple-900/20 p-5 rounded-xl border border-purple-500/30 shadow-[0_0_15px_rgba(168,85,247,0.15)] relative overflow-hidden print:bg-white print:border-black print:shadow-none print:text-black"><div className="absolute top-0 right-0 w-16 h-16 bg-purple-500/10 rounded-bl-full -mr-4 -mt-4 no-print"></div><div className="flex justify-between items-start mb-2"><span className="text-purple-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Nakit Durum</span><div className="p-1.5 bg-purple-500/20 rounded-lg text-purple-300 no-print"><Wallet size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.currentCash} ₺</div><div className="text-xs text-purple-200 mt-1">(Kasa Net)</div></div>
@@ -312,7 +280,7 @@ const Finance = () => {
 
             <div className="flex flex-col lg:flex-row gap-6 items-start">
                 <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 shadow-lg flex flex-col h-[calc(100vh-350px)] min-h-[500px] print:h-auto print:bg-white print:border-none print:shadow-none">
-                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>setShowExpenseModal(true)} className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
+                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>setShowExpenseModal(true)} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
                     {categoryFilter !== 'all' && (<div className="bg-blue-900/40 border-b border-blue-500/30 p-3 flex justify-between items-center px-6 print:bg-gray-100 print:text-black print:border-black"><span className="text-blue-200 text-sm font-medium flex items-center gap-2 print:text-black"><Filter size={14}/> Şu an filtreleniyor: <span className="font-bold text-white print:text-black">{categoryFilter}</span></span><span className="text-white font-bold text-lg print:text-black">Toplam: {stats.filteredTotal} ₺</span></div>)}
                     <div className="flex-1 overflow-y-auto p-4 space-y-3 pr-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-600 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent print:overflow-visible print:space-y-0">
                         {stats.transactions.length === 0 ? (<div className="text-center text-gray-500 mt-10 print:text-black">Bu kriterlere uygun işlem bulunamadı.</div>) : (stats.transactions.map((t, idx) => {
@@ -360,7 +328,7 @@ const Finance = () => {
                                                 <button onClick={() => openEditModal(t)} className="p-1.5 rounded bg-gray-700/60 hover:bg-gray-600 text-white" title="Düzenle">
                                                     <Edit2 size={14} />
                                                 </button>
-                                                <button onClick={() => setDeleteModal({ show: true, transaction: t })} className="p-1.5 rounded bg-red-600/70 hover:bg-red-600 text-white" title="Sil">
+                                                <button onClick={() => requestDeleteTransaction(t.sourceId, t)} className="p-1.5 rounded bg-red-600/70 hover:bg-red-600 text-white" title="Sil">
                                                     <Trash2 size={14} />
                                                 </button>
                                             </div>
@@ -409,13 +377,13 @@ const Finance = () => {
                             </div>
                         )}
                         <div className="flex gap-3 mt-6">
-                            <button onClick={handleEditSave} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded font-bold">Kaydet</button>
+                            <button onClick={handleEditSave} disabled={isSubmitting} className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button>
                             <button onClick={closeEditModal} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded">İptal</button>
                         </div>
                     </div>
                 </div>
             )}
-            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><input type="text" placeholder="Gider Açıklaması (Örn: Benzin)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/><input type="number" placeholder="Tutar (TL)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/><select className="w-full bg-gray-700 text-white p-3 rounded mb-6 outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select><div className="flex gap-2"><button onClick={handleAddExpense} className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2 rounded font-bold">Kaydet</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
+            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><input type="text" placeholder="Gider Açıklaması (Örn: Benzin)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/><input type="number" placeholder="Tutar (TL)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/><select className="w-full bg-gray-700 text-white p-3 rounded mb-6 outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
         </div>
     );
 };

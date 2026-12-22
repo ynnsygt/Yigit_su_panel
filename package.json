@@ -6,12 +6,9 @@
     "dev": "node start-dev.js",
     "dev:servers": "concurrently \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
     "start": "concurrently \"npm --prefix backend start\" \"npm --prefix frontend preview\"",
-    "test": "npm --prefix backend test"
+    "test": "npm --prefix backend test && npm --prefix frontend test"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
-  },
-  "dependencies": {
-    "react-toastify": "^11.0.5"
   }
 }

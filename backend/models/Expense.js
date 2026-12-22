@@ -7,4 +7,6 @@ const ExpenseSchema = new mongoose.Schema({
   date: { type: Date, default: Date.now }
 });
 
+ExpenseSchema.index({ date: -1 });
+
 module.exports = mongoose.model('Expense', ExpenseSchema);

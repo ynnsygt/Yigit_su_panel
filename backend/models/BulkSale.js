@@ -15,10 +15,26 @@ const BulkSaleSchema = new mongoose.Schema({
     },
     quantity: Number,
     unitPrice: Number,
+    unitCost: Number,
     totalPrice: Number,
     delivered: {
       type: Number,
       default: 0
+    }
+  }],
+  deliveries: [{
+    itemIndex: {
+      type: Number,
+      required: true
+    },
+    productId: mongoose.Schema.Types.ObjectId,
+    productName: String,
+    quantity: Number,
+    unitPrice: Number,
+    unitCost: Number,
+    date: {
+      type: Date,
+      default: Date.now
     }
   }],
   totalAmount: Number,
@@ -47,6 +63,13 @@ const BulkSaleSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  debtWrittenOff: {
+    type: Boolean,
+    default: false
+  },
+  debtWrittenOffAt: {
+    type: Date
+  },
   notes: String,
   createdAt: {
     type: Date,
@@ -57,5 +80,10 @@ const BulkSaleSchema = new mongoose.Schema({
     default: Date.now
   }
 });
+
+BulkSaleSchema.index({ isCancelled: 1, createdAt: -1 });
+BulkSaleSchema.index({ 'customer._id': 1 });
+BulkSaleSchema.index({ paymentMethod: 1 });
+BulkSaleSchema.index({ 'deliveries.date': -1 });
 
 module.exports = mongoose.model('BulkSale', BulkSaleSchema);

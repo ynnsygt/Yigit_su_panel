@@ -4,6 +4,16 @@ import react from '@vitejs/plugin-react'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  server: {
+    proxy: {
+      '/api': 'http://localhost:5000'
+    }
+  },
+  preview: {
+    proxy: {
+      '/api': 'http://localhost:5000'
+    }
+  },
   build: {
     rollupOptions: {
       output: {
@@ -14,7 +24,6 @@ export default defineConfig({
           if (id.includes('react')) return 'react';
           if (id.includes('lucide-react')) return 'ui';
           if (id.includes('xlsx')) return 'excel';
-          if (id.includes('react-window') || id.includes('react-virtualized-auto-sizer')) return 'virtual';
           if (id.includes('axios')) return 'vendor';
           return 'vendor';
         }

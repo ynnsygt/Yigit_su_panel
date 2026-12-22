@@ -8,5 +8,6 @@ const CustomerSchema = new mongoose.Schema({
 });
 
 CustomerSchema.index({ name: 1 });
+CustomerSchema.index({ phone: 1 });
 
 module.exports = mongoose.model('Customer', CustomerSchema);

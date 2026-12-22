@@ -1,90 +1,56 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 import { Package, CreditCard, TrendingUp, TrendingDown, FileDown, Users, Eye, X } from 'lucide-react';
-import { LoadingSpinner, PrintHeader } from '../components/shared';
+import { LoadingSpinner, PrintHeader, Toast, ErrorState } from '../components/shared';
+import { getApiErrorMessage } from '../utils/apiError';
+import { useToast } from '../hooks/useToast';
+import { useServerClock } from '../hooks/useServerClock';
 import { API_URL } from '../config';
-import { formatCurrencyForExcel, formatDateForExcel } from '../utils/excelExporter';
-import { generateSectionedExcel, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString, getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
+import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
+import { PAYMENT_METHODS, calculateDashboardPaymentTotals } from '../utils/dashboardHelpers';
 
 const Dashboard = () => {
+    const { toast, show: showToast, close: closeToast } = useToast();
+    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate } = useServerClock();
     const [isLoading, setIsLoading] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const [dashboardData, setDashboardData] = useState({ products: [], customers: [] });
-    const [startDate, setStartDate] = useState(getLocalDateString());
-    const [endDate, setEndDate] = useState(getLocalDateString());
     const [selectedCustomer, setSelectedCustomer] = useState(null);
     const [historyData, setHistoryData] = useState(null);
-    const [serverOffsetMs, setServerOffsetMs] = useState(0);
-    const [serverTimezoneOffsetMinutes, setServerTimezoneOffsetMinutes] = useState(null);
+    const paymentTotals = useMemo(() => calculateDashboardPaymentTotals(dashboardData), [dashboardData]);
 
     const fetchDashboardData = useCallback(async (dateRange) => { 
         setIsLoading(true); 
+        setLoadError('');
         try { 
       const rangeStart = dateRange.startDate;
       const rangeEnd = dateRange.endDate;
-      const cacheBuster = dateRange.cacheBuster || Date.now();
-      const res = await axios.get(`${API_URL}/api/dashboard/analysis?startDate=${rangeStart}&endDate=${rangeEnd}&_=${cacheBuster}`); 
+      const res = await axios.get(`${API_URL}/api/dashboard/analysis?startDate=${rangeStart}&endDate=${rangeEnd}`); 
             setDashboardData(res.data); 
         } catch (err) { 
             console.error(err); 
+            setLoadError(getApiErrorMessage(err, 'Genel bakış verileri yüklenemedi'));
         } finally { 
             setIsLoading(false); 
         } 
     }, []);
     
-    useEffect(() => { fetchDashboardData({ startDate, endDate, cacheBuster: Date.now() }); }, [fetchDashboardData, startDate, endDate]);
-
     useEffect(() => {
-      const initServerTime = async () => {
-        try {
-          const res = await axios.get(`${API_URL}/api/system/time`);
-          const serverNow = new Date(res.data.now);
-          const clientNow = new Date();
-          const offset = serverNow.getTime() - clientNow.getTime();
-          setServerOffsetMs(offset);
-          if (typeof res.data.timezoneOffsetMinutes === 'number') {
-            setServerTimezoneOffsetMinutes(res.data.timezoneOffsetMinutes);
-          }
-          const serverDate = res.data.date || getLocalDateString(serverNow);
-          setStartDate(serverDate);
-          setEndDate(serverDate);
-          fetchDashboardData({ startDate: serverDate, endDate: serverDate, cacheBuster: Date.now() });
-        } catch (err) {
-          console.error(err);
-        }
-      };
-
-      initServerTime();
-    }, [fetchDashboardData]);
-
-    useEffect(() => {
-      let timerId;
-      const scheduleMidnightReset = () => {
-        const serverNow = new Date(Date.now() + serverOffsetMs);
-        const nextMidnight = new Date(serverNow);
-        nextMidnight.setHours(24, 0, 0, 0);
-        const msUntilMidnight = nextMidnight.getTime() - serverNow.getTime();
-        timerId = setTimeout(() => {
-          const nowServer = new Date(Date.now() + serverOffsetMs);
-          const today = getLocalDateString(nowServer);
-          setStartDate(today);
-          setEndDate(today);
-          fetchDashboardData({ startDate: today, endDate: today, cacheBuster: Date.now() });
-          scheduleMidnightReset();
-        }, msUntilMidnight + 50);
-      };
-
-      scheduleMidnightReset();
-      return () => clearTimeout(timerId);
-    }, [serverOffsetMs, fetchDashboardData]);
+      if (!isTimeReady) return;
+      fetchDashboardData({ startDate, endDate });
+    }, [isTimeReady, startDate, endDate, fetchDashboardData]);
 
     const handleCustomerDetail = async (customer) => { 
         setSelectedCustomer(customer); 
+        setHistoryData(null);
         try { 
             const res = await axios.get(`${API_URL}/api/customer/history/${customer._id}`); 
             setHistoryData(res.data); 
         } catch (err) { 
             console.error(err); 
+            setSelectedCustomer(null);
+            showToast(getApiErrorMessage(err, 'Müşteri geçmişi yüklenemedi'), 'error');
         } 
     };
     
@@ -132,10 +98,7 @@ const Dashboard = () => {
         addSummarySection(summaryRows)
       ];
 
-      const success = generateSectionedExcel(sections, 'Hesap Ekstresi', `hesap_ekstresi_${selectedCustomer.name.replace(/\s+/g, '_')}`);
-      if (success) {
-        setTimeout(() => console.log('Excel dosyası indirildi'), 500);
-      }
+      exportSectionedExcelWithToast(sections, 'Hesap Ekstresi', `hesap_ekstresi_${selectedCustomer.name.replace(/\s+/g, '_')}`, showToast);
     };
     
     const handleExportDashboardToExcel = () => {
@@ -145,50 +108,7 @@ const Dashboard = () => {
         p.totalQty || 0
       ]));
 
-      const paymentMethods = ['Nakit', 'K.Kartı', 'IBAN', 'Borç'];
-      const paymentTotals = {};
-      paymentMethods.forEach((method) => { paymentTotals[method] = 0; });
-
-      const allOrders = dashboardData.allOrders || [];
-      const { start, end } = serverTimezoneOffsetMinutes === null
-        ? getLocalDayRange(startDate, endDate)
-        : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
-
-      allOrders.forEach((order) => {
-        if (!order.date) return;
-        const orderDate = new Date(order.date);
-        if (orderDate >= start && orderDate <= end) {
-          const normalized = normalizePaymentMethod(order.paymentMethod);
-          if (paymentTotals[normalized] === undefined) {
-            paymentTotals[normalized] = 0;
-          }
-          paymentTotals[normalized] += order.totalAmount || 0;
-        }
-      });
-
-      const paymentStats = dashboardData.payments || [];
-      paymentStats.forEach((payment) => {
-        const normalized = normalizePaymentMethod(payment._id);
-        if (normalized !== 'Borç') {
-          if (paymentTotals[normalized] === undefined) {
-            paymentTotals[normalized] = 0;
-          }
-          paymentTotals[normalized] += payment.totalAmount || 0;
-        }
-      });
-
-      const bulkSales = dashboardData.bulkSales || [];
-      bulkSales.forEach((sale) => {
-        const normalized = normalizePaymentMethod(sale.paymentMethod);
-        if (normalized !== 'Borç') {
-          if (paymentTotals[normalized] === undefined) {
-            paymentTotals[normalized] = 0;
-          }
-          paymentTotals[normalized] += sale.totalAmount || 0;
-        }
-      });
-
-      const paymentRows = paymentMethods.map((method, index) => ([
+      const paymentRows = PAYMENT_METHODS.map((method, index) => ([
         index + 1,
         method,
         paymentTotals[method] || 0
@@ -196,6 +116,7 @@ const Dashboard = () => {
 
       const summaryRows = [
         ['Toplam Satış', formatCurrencyForExcel(dashboardData.summary?.totalSales || 0)],
+        ['Nakit Girişi', formatCurrencyForExcel(dashboardData.summary?.cashInflow || 0)],
         ['Toplam Gider', formatCurrencyForExcel(dashboardData.totalExpense || 0)],
         ['Satılan Adet', dashboardData.summary?.totalItems || 0]
       ];
@@ -232,75 +153,20 @@ const Dashboard = () => {
         }
       ];
 
-      generateSectionedExcel(sections, 'Genel Bakış', 'genel_bakis');
+      exportSectionedExcelWithToast(sections, 'Genel Bakış', 'genel_bakis', showToast);
     };
 
-    const paymentMethods = ['Nakit', 'K.Kartı', 'IBAN', 'Borç'];
-    const paymentTotals = {};
-    paymentMethods.forEach((method) => { paymentTotals[method] = 0; });
-    
-    const allOrders = dashboardData.allOrders || [];
-    const normalizePaymentMethod = (method) => {
-      const value = (method || 'Nakit').toString();
-      if (/kart|kredi/i.test(value)) return 'K.Kartı';
-      if (/iban|havale/i.test(value)) return 'IBAN';
-      if (/borç/i.test(value)) return 'Borç';
-      if (/nakit/i.test(value)) return 'Nakit';
-      return 'Nakit';
-    };
-
-    allOrders.forEach((order) => {
-      if (!order.date) return;
-      
-      const orderDate = new Date(order.date);
-      const { start, end } = serverTimezoneOffsetMinutes === null
-        ? getLocalDayRange(startDate, endDate)
-        : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
-      
-      if (orderDate >= start && orderDate <= end) {
-        const normalized = normalizePaymentMethod(order.paymentMethod);
-        
-        if (paymentTotals[normalized] === undefined) {
-          paymentTotals[normalized] = 0;
-        }
-        paymentTotals[normalized] += order.totalAmount || 0;
-      }
-    });
-
-    const paymentStats = dashboardData.payments || [];
-    const bulkSales = dashboardData.bulkSales || [];
-    paymentStats.forEach((payment) => {
-      const normalized = normalizePaymentMethod(payment._id);
-      
-      if (normalized !== 'Borç') {
-        if (paymentTotals[normalized] === undefined) {
-          paymentTotals[normalized] = 0;
-        }
-        paymentTotals[normalized] += payment.totalAmount || 0;
-      }
-    });
-
-    bulkSales.forEach((sale) => {
-      const normalized = normalizePaymentMethod(sale.paymentMethod);
-      if (normalized !== 'Borç') {
-        if (paymentTotals[normalized] === undefined) {
-          paymentTotals[normalized] = 0;
-        }
-        paymentTotals[normalized] += sale.totalAmount || 0;
-      }
-    });
-    
     const getPaymentMethodStyles = (method) => {
       switch (method) {
         case 'Nakit':
-          return { row: 'bg-emerald-900/15 border-emerald-500/30', badge: 'bg-emerald-600/20 text-emerald-300' };
+          return { row: 'bg-emerald-900/10 border-emerald-500/30', badge: 'bg-emerald-600/20 text-emerald-300' };
         case 'Kart':
         case 'K.Kartı':
-          return { row: 'bg-purple-900/15 border-purple-500/30', badge: 'bg-purple-600/20 text-purple-300' };
+          return { row: 'bg-purple-900/10 border-purple-500/30', badge: 'bg-purple-600/20 text-purple-300' };
         case 'IBAN':
-          return { row: 'bg-cyan-900/15 border-cyan-500/30', badge: 'bg-cyan-600/20 text-cyan-300' };
+          return { row: 'bg-cyan-900/10 border-cyan-500/30', badge: 'bg-cyan-600/20 text-cyan-300' };
         case 'Borç':
-          return { row: 'bg-orange-900/15 border-orange-500/30', badge: 'bg-orange-600/20 text-orange-300' };
+          return { row: 'bg-orange-900/10 border-orange-500/30', badge: 'bg-orange-600/20 text-orange-300' };
         default:
           return { row: 'bg-gray-700/30 border-gray-700', badge: 'bg-gray-600/20 text-gray-200' };
       }
@@ -310,6 +176,7 @@ const Dashboard = () => {
 
     return (
         <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
+            {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
             <style>{`@media print { .no-print { display: none !important; } body { background-color: white !important; color: black !important; } .print-container { width: 100%; margin: 0; padding: 20px; } .print-modal { position: static !important; width: 100% !important; height: auto !important; background: white !important; color: black !important; border: none !important; box-shadow: none !important; overflow: visible !important; } .print-text { color: black !important; } .ml-64 { margin-left: 0 !important; } }`}</style>
             <PrintHeader title="GENEL YÖNETİM ÖZETİ" />
             <div className="flex justify-between items-center mb-6 no-print">
@@ -320,10 +187,16 @@ const Dashboard = () => {
                     <input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
                     <span className="text-gray-400">-</span>
                     <input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-                    <button onClick={() => fetchDashboardData({ startDate, endDate, cacheBuster: Date.now() })} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold">Getir</button>
+                    <button onClick={() => fetchDashboardData({ startDate, endDate })} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold">Getir</button>
                   </div>
                 </div>
             </div>
+
+            {loadError && (
+                <div className="mb-6 no-print">
+                    <ErrorState message={loadError} onRetry={() => fetchDashboardData({ startDate, endDate })} />
+                </div>
+            )}
 
             <div className="grid grid-cols-3 gap-6 mb-8">
                 <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg p-5 print:bg-white print:border-black print:shadow-none">
@@ -347,7 +220,7 @@ const Dashboard = () => {
                       <h2 className="text-lg font-bold print:text-black">Tahsilat & Alacak</h2>
                     </div>
                     <div className="space-y-3">
-                    {paymentMethods.map((method) => {
+                    {PAYMENT_METHODS.map((method) => {
                       const styles = getPaymentMethodStyles(method);
                       const amount = Number(paymentTotals[method]) || 0;
                       const isBorç = method === 'Borç';
@@ -369,6 +242,10 @@ const Dashboard = () => {
                         <div className="flex justify-between p-2 bg-gray-700/30 rounded-lg print:bg-white print:border print:border-black">
                             <span className="text-gray-300 print:text-black">Toplam Satış:</span>
                             <span className="font-bold text-white print:text-black">{dashboardData.summary?.totalSales || 0} ₺</span>
+                        </div>
+                        <div className="flex justify-between p-2 bg-blue-900/20 rounded-lg border border-blue-500/30 print:bg-white print:border print:border-black">
+                            <span className="text-gray-300 print:text-black">Nakit Girişi:</span>
+                            <span className="font-bold text-blue-300 print:text-black">{(dashboardData.summary?.cashInflow || 0).toLocaleString('tr-TR')} ₺</span>
                         </div>
                         <div className="flex justify-between p-2 bg-red-900/20 rounded-lg border border-red-500/30 print:bg-white print:border print:border-black">
                             <span className="text-gray-300 print:text-black flex items-center gap-1">

@@ -5,6 +5,7 @@ node_modules/
 .env.*.local
 
 # IDE & Editor
+.vs/
 .vscode/
 .idea/
 *.swp
@@ -37,6 +38,7 @@ out/
 *.db
 *.sqlite
 *.sqlite3
+backend/backups/
 
 # Misc
 .cache/

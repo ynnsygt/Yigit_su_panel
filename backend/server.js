@@ -6,11 +6,18 @@ const cors = require('cors');
 const path = require('path');
 const { spawn } = require('child_process');
 require('dotenv').config();
-const { getLocalDateString, getMsUntilNextMidnight, getMsUntilTime } = require('./utils/dateHelpers');
+const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
+const { idempotency, createMongoStore } = require('./middleware/idempotency');
+const { notFoundHandler, errorHandler } = require('./middleware/errorHandlers');
+const { requestContext } = require('./middleware/requestContext');
+const { logger } = require('./utils/logger');
+const IdempotencyKey = require('./models/IdempotencyKey');
 
 const app = express();
+app.use(requestContext());
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
+app.use(idempotency({ store: createMongoStore({ model: IdempotencyKey }) }));
 
 app.use((req, res, next) => {
     const originalJson = res.json.bind(res);
@@ -24,36 +31,27 @@ app.use((req, res, next) => {
     next();
 });
 
-// Basit bellek içi cache (rapor endpoint'leri için)
-const REPORT_CACHE_TTL_MS = 60 * 1000;
-const reportCache = new Map();
-
-const getReportCacheKey = (req) => `report:${req.originalUrl}`;
-
-const getCachedReport = (key) => {
-    const cached = reportCache.get(key);
-    if (!cached) return null;
-    if (cached.expiresAt < Date.now()) {
-        reportCache.delete(key);
-        return null;
-    }
-    return cached.data;
-};
-
-const setCachedReport = (key, data) => {
-    reportCache.set(key, { data, expiresAt: Date.now() + REPORT_CACHE_TTL_MS });
-};
-
 const logTimezoneInfo = () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const offset = new Date().getTimezoneOffset();
-    console.log(`🕒 Sunucu Zaman Dilimi: ${tz || 'Bilinmiyor'} (UTC offset: ${-offset / 60} saat)`);
+    logger.info('server_timezone', {
+        timezone: tz || 'Bilinmiyor',
+        utcOffsetHours: -offset / 60
+    });
 };
 
 // --- VERİTABANI BAĞLANTISI ---
 mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db')
-  .then(() => console.log('✅ MongoDB Bağlantısı Başarılı (Yiğit Ticaret)'))
-  .catch(err => console.log('❌ Veritabanı Hatası:', err));
+  .then(() => logger.info('mongodb_connected', { message: 'MongoDB Bağlantısı Başarılı (Yiğit Ticaret)' }))
+  .catch(err => logger.error('mongodb_connection_error', { error: err.message }));
+
+mongoose.connection.on('disconnected', () => {
+    logger.warn('mongodb_disconnected');
+});
+
+mongoose.connection.on('reconnected', () => {
+    logger.info('mongodb_reconnected');
+});
 
 logTimezoneInfo();
 
@@ -67,41 +65,15 @@ const BulkSale = require('./models/BulkSale');
 
 // --- ROUTER KAYITLARI ---
 const productsRoutes = require('./routes/products')({ Product, Expense });
-const customersRoutes = require('./routes/customers')({ Customer, Order, Payment, mongoose });
+const customersRoutes = require('./routes/customers')({ Customer, Order, Payment, BulkSale });
 const ordersRoutes = require('./routes/orders')({ Order, Product });
-const paymentsRoutes = require('./routes/payments')({ Payment, Order });
+const paymentsRoutes = require('./routes/payments')({ Payment, Order, BulkSale });
 const expensesRoutes = require('./routes/expenses')({ Expense });
 const bulkSalesRoutes = require('./routes/bulk-sales')({ BulkSale, Product, Expense });
-const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer });
-const reportsRoutes = require('./routes/reports')({
-    Order,
-    Product,
-    Payment,
-    Expense,
-    BulkSale,
-    getReportCacheKey,
-    getCachedReport,
-    setCachedReport
-});
-const financeRoutes = require('./routes/finance')({
-    Order,
-    Payment,
-    Expense,
-    Product,
-    BulkSale,
-    getReportCacheKey,
-    getCachedReport,
-    setCachedReport
-});
-const dashboardRoutes = require('./routes/dashboard')({
-    Order,
-    Payment,
-    Expense,
-    BulkSale,
-    getReportCacheKey,
-    getCachedReport,
-    setCachedReport
-});
+const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, BulkSale, Expense });
+const reportsRoutes = require('./routes/reports')({ Order, Product, Payment, Expense, BulkSale });
+const financeRoutes = require('./routes/finance')({ Order, Payment, Expense, Product, BulkSale });
+const dashboardRoutes = require('./routes/dashboard')({ Order, Payment, Expense, Product, BulkSale });
 
 app.use('/api/products', productsRoutes);
 app.use('/api/customers', customersRoutes);
@@ -125,26 +97,25 @@ app.get('/api/system/time', (req, res) => {
 
 app.get('/api/health', (req, res) => {
     const now = new Date();
-    res.json({
-        status: 'ok',
+    const dbState = mongoose.connection.readyState;
+    const dbConnected = dbState === 1;
+    res.status(dbConnected ? 200 : 503).json({
+        status: dbConnected ? 'ok' : 'degraded',
+        db: dbConnected ? 'connected' : 'disconnected',
         time: now.toISOString(),
         date: getLocalDateString(now),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Bilinmiyor'
     });
 });
 
-const scheduleDailyCacheReset = () => {
-    const msUntilMidnight = getMsUntilNextMidnight();
-    setTimeout(() => {
-        reportCache.clear();
-        console.log('🧹 Rapor cache günlük sıfırlandı.');
-        scheduleDailyCacheReset();
-    }, msUntilMidnight + 50);
-};
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+let backupTimer = null;
 
 const scheduleDailyBackup = (hour = 2, minute = 0) => {
     const msUntilRun = getMsUntilTime(hour, minute, 0);
-    setTimeout(() => {
+    backupTimer = setTimeout(() => {
         const backupScript = path.join(__dirname, 'backup-database.js');
         console.log('💾 Otomatik yedekleme başlatılıyor...');
         const child = spawn(process.execPath, [backupScript], { stdio: 'inherit' });
@@ -157,10 +128,42 @@ const scheduleDailyBackup = (hour = 2, minute = 0) => {
         });
         scheduleDailyBackup(hour, minute);
     }, msUntilRun);
+    return backupTimer;
 };
 
-scheduleDailyCacheReset();
 scheduleDailyBackup();
 
-const PORT = 5000;
-app.listen(PORT, () => console.log(`🚀 Sunucu ${PORT} portunda çalışıyor...`));
+const PORT = process.env.PORT || 5000;
+const server = app.listen(PORT, () => console.log(`🚀 Sunucu ${PORT} portunda çalışıyor...`));
+
+let shuttingDown = false;
+const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`🛑 ${signal} alındı, sunucu kapatılıyor...`);
+
+    if (backupTimer) {
+        clearTimeout(backupTimer);
+        backupTimer = null;
+    }
+
+    const forceExit = setTimeout(() => {
+        console.error('⚠️ Kapatma zaman aşımına uğradı.');
+        process.exit(1);
+    }, 10000);
+    forceExit.unref();
+
+    server.close(async () => {
+        try {
+            await mongoose.connection.close();
+        } catch (err) {
+            console.error('❌ MongoDB bağlantısı kapatılamadı:', err);
+        } finally {
+            clearTimeout(forceExit);
+            process.exit(0);
+        }
+    });
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

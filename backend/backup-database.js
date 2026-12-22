@@ -10,10 +10,12 @@ const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
 const BulkSale = require('./models/BulkSale');
+const { createBackupDocument } = require('./utils/backupHelpers');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
 async function backupDatabase() {
+    let exitCode = 0;
     try {
         console.log('💾 Veritabanı Yedekleme Işlemi Başlanıyor...\n');
         
@@ -34,12 +36,6 @@ async function backupDatabase() {
         const dateStr = now.toISOString().replace(/[:.]/g, '-').substring(0, 19);
         const backupFile = path.join(backupDir, `backup_${dateStr}.json`);
 
-        const backup = {
-            timestamp: new Date().toISOString(),
-            mongoUri: MONGO_URI.replace(/mongodb:\/\/.*@/, 'mongodb://***:***@'),
-            collections: {}
-        };
-
         // Her koleksiyondan veri çek
         console.log('📤 Veriler yedekleniyor...\n');
 
@@ -52,14 +48,18 @@ async function backupDatabase() {
             bulkSales: BulkSale
         };
 
+        const collectionData = {};
         for (const [name, model] of Object.entries(collections)) {
-            const data = await model.find();
-            backup.collections[name] = {
-                count: data.length,
-                data: data
-            };
+            const data = await model.find().lean();
+            collectionData[name] = data;
             console.log(`✓ ${name}: ${data.length} kayıt yedeklendi`);
         }
+
+        const backup = createBackupDocument({
+            timestamp: new Date().toISOString(),
+            mongoUri: MONGO_URI.replace(/mongodb:\/\/.*@/, 'mongodb://***:***@'),
+            collections: collectionData
+        });
 
         // JSON dosyasına yaz
         fs.writeFileSync(backupFile, JSON.stringify(backup, null, 2), 'utf8');
@@ -86,13 +86,14 @@ async function backupDatabase() {
         console.log('\n✅ Yedekleme başarıyla tamamlandı!');
 
     } catch (error) {
+        exitCode = 1;
         console.error('❌ Hata:', error.message);
         if (error.message.includes('connect ECONNREFUSED')) {
             console.error('\n📝 MongoDB çalışmıyor. Lütfen MongoDB servisini başlatın.');
         }
     } finally {
         await mongoose.connection.close();
-        process.exit(0);
+        process.exit(exitCode);
     }
 }
 

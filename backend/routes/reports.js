@@ -1,7 +1,14 @@
 const express = require('express');
-const { parseLocalDate } = require('../utils/dateHelpers');
+const { calculateFinanceStats } = require('../utils/financeHelpers');
+const { calculatePaymentTotals } = require('../utils/paymentMethods');
+const {
+    getQueryDateRange,
+    getPeriodRange,
+    summarizeProductSales
+} = require('../utils/reportHelpers');
+const { getPagination } = require('../utils/pagination');
 
-module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKey, getCachedReport, setCachedReport }) => {
+module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
     const router = express.Router();
 
     const getTopExpenseCategories = (expenses) => {
@@ -18,26 +25,23 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
             .slice(0, 5);
     };
 
-    const getPaymentMethodBreakdown = (orders, payments) => {
-        const breakdown = {
-            'Nakit': 0,
-            'Kart': 0,
-            'IBAN': 0,
-            'Borç': 0,
-            'Tahsilat': 0
+    const getPaymentMethodBreakdown = ({
+        orders = [],
+        payments = [],
+        bulkSales = [],
+        bulkRange = null
+    } = {}) => {
+        const totals = calculatePaymentTotals({
+            orders,
+            payments,
+            bulkSales,
+            bulkRange
+        });
+
+        return {
+            ...totals,
+            Tahsilat: payments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0)
         };
-
-        orders.forEach(o => {
-            if (o.items.length > 0 && breakdown.hasOwnProperty(o.paymentMethod)) {
-                breakdown[o.paymentMethod] += o.totalAmount;
-            }
-        });
-
-        payments.forEach(p => {
-            breakdown['Tahsilat'] += p.amount;
-        });
-
-        return breakdown;
     };
 
     router.get('/product-sales', async (req, res) => {
@@ -47,75 +51,45 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
                 return res.status(400).json({ error: 'Başlangıç ve bitiş tarihleri gerekli' });
             }
 
-            const start = parseLocalDate(startDate);
-            const end = parseLocalDate(endDate, true);
+            const range = getQueryDateRange(startDate, endDate);
+            const bulkRange = { start: range.start, end: range.end };
 
-            const cacheKey = getReportCacheKey(req);
-            const cached = getCachedReport(cacheKey);
-            if (cached) return res.json(cached);
-
-            const productSales = await Order.aggregate([
-                {
-                    $match: {
-                        status: 'Teslim Edildi',
-                        date: { $gte: start, $lte: end },
-                        'items.0': { $exists: true }
-                    }
-                },
-                { $unwind: '$items' },
-                {
-                    $group: {
-                        _id: {
-                            productId: '$items.productId',
-                            productName: '$items.productName'
-                        },
-                        totalQuantity: { $sum: '$items.quantity' },
-                        totalRevenue: { $sum: '$items.total' },
-                        orderCount: { $sum: 1 },
-                        avgPrice: { $avg: '$items.price' }
-                    }
-                },
-                {
-                    $project: {
-                        _id: 0,
-                        productId: '$_id.productId',
-                        productName: '$_id.productName',
-                        totalQuantity: 1,
-                        totalRevenue: 1,
-                        orderCount: 1,
-                        avgPrice: { $round: ['$avgPrice', 2] }
-                    }
-                },
-                { $sort: { totalRevenue: -1 } }
+            const [orders, bulkSales, products] = await Promise.all([
+                Order.find({
+                    status: 'Teslim Edildi',
+                    ...range.dateFilter,
+                    'items.0': { $exists: true }
+                }).lean(),
+                BulkSale.find().lean(),
+                Product.find().lean()
             ]);
 
-            const products = await Product.find().lean();
-            const productCostMap = {};
-            products.forEach(p => productCostMap[p._id.toString()] = p.unitPrice);
-
-            const enrichedSales = productSales.map(sale => {
-                const cost = productCostMap[sale.productId] || 0;
-                const totalCost = cost * sale.totalQuantity;
-                const profit = sale.totalRevenue - totalCost;
-                const profitMargin = sale.totalRevenue > 0 ? ((profit / sale.totalRevenue) * 100).toFixed(2) : 0;
-
-                return {
-                    ...sale,
-                    unitCost: cost,
-                    totalCost: totalCost,
-                    profit: profit,
-                    profitMargin: parseFloat(profitMargin)
-                };
+            const enrichedSales = summarizeProductSales({
+                orders,
+                bulkSales,
+                products,
+                bulkRange
             });
 
+            const pagination = getPagination(req.query);
+            const totalProducts = enrichedSales.length;
+            const sales = pagination
+                ? enrichedSales.slice(pagination.skip, pagination.skip + pagination.limit)
+                : enrichedSales;
+
             const response = {
-                startDate: start,
-                endDate: end,
-                totalProducts: enrichedSales.length,
-                sales: enrichedSales
+                startDate: range.start,
+                endDate: range.end,
+                totalProducts,
+                sales,
+                pagination: pagination ? {
+                    page: pagination.page,
+                    limit: pagination.limit,
+                    total: totalProducts,
+                    totalPages: Math.ceil(totalProducts / pagination.limit)
+                } : null
             };
 
-            setCachedReport(cacheKey, response);
             res.json(response);
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -129,91 +103,66 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
                 return res.status(400).json({ error: 'Geçersiz periyot. Kullanım: daily, weekly, monthly' });
             }
 
-            const cacheKey = getReportCacheKey(req);
-            const cached = getCachedReport(cacheKey);
-            if (cached) return res.json(cached);
+            const { startDate, endDate, dateFilter } = getPeriodRange(period);
+            const bulkRange = { start: startDate, end: endDate };
 
-            let startDate = new Date();
-            let endDate = new Date();
-            endDate.setHours(23, 59, 59, 999);
+            const [orders, payments, expenses, bulkSales, products] = await Promise.all([
+                Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean(),
+                Payment.find({ ...dateFilter, writtenOff: { $ne: true } }).lean(),
+                Expense.find(dateFilter).lean(),
+                BulkSale.find().lean(),
+                Product.find().lean()
+            ]);
 
-            if (period === 'daily') {
-                startDate.setHours(0, 0, 0, 0);
-            } else if (period === 'weekly') {
-                startDate.setDate(startDate.getDate() - 7);
-                startDate.setHours(0, 0, 0, 0);
-            } else if (period === 'monthly') {
-                startDate.setDate(1);
-                startDate.setHours(0, 0, 0, 0);
-            }
-
-            const dateFilter = { date: { $gte: startDate, $lte: endDate } };
-
-            const orders = await Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean();
-
-            const directSales = orders.reduce((acc, o) => {
-                if (o.paymentMethod !== 'Borç' && o.items.length > 0) {
-                    return acc + o.totalAmount;
-                }
-                return acc;
-            }, 0);
-
-            const debtSales = orders.reduce((acc, o) => {
-                if (o.paymentMethod === 'Borç' && o.items.length > 0) {
-                    return acc + o.totalAmount;
-                }
-                return acc;
-            }, 0);
-
-            const payments = await Payment.find(dateFilter).lean();
-            const totalCollections = payments.reduce((acc, p) => acc + p.amount, 0);
-
-            const bulkSales = await BulkSale.find({ createdAt: dateFilter.date }).lean();
-            const bulkSalesIncome = bulkSales.reduce((acc, bs) => acc + (bs.totalAmount || 0), 0);
-
-            const expenses = await Expense.find(dateFilter).lean();
-            const totalExpenses = expenses.reduce((acc, e) => acc + e.amount, 0);
-
-            const totalRevenue = directSales + totalCollections + bulkSalesIncome;
-            const netProfit = totalRevenue - totalExpenses;
-
-            const orderCount = orders.filter(o => o.items.length > 0).length;
-            const debtOrderCount = orders.filter(o => o.paymentMethod === 'Borç' && o.items.length > 0).length;
-
-            let totalProductsSold = 0;
-            orders.forEach(o => {
-                if (o.items.length > 0) {
-                    o.items.forEach(item => {
-                        totalProductsSold += item.quantity;
-                    });
-                }
+            const stats = calculateFinanceStats({
+                orders,
+                payments,
+                expenses,
+                bulkSales,
+                products,
+                bulkRange
             });
+
+            const orderCount = orders.filter(o => (o.items || []).length > 0).length;
+            const debtOrderCount = orders.filter(o => o.paymentMethod === 'Borç' && (o.items || []).length > 0).length;
 
             const response = {
                 period,
                 startDate,
                 endDate,
                 summary: {
-                    totalRevenue,
-                    directSales,
-                    debtSales,
-                    totalCollections,
-                    bulkSalesIncome,
-                    totalExpenses,
-                    netProfit,
+                    totalRevenue: stats.totalSales,
+                    grossSales: stats.grossSales,
+                    directSales: stats.directSales,
+                    debtSales: stats.debtSales,
+                    totalCollections: stats.collections,
+                    cashInflow: stats.cashInflow,
+                    currentCash: stats.currentCash,
+                    bulkSalesIncome: stats.bulkSalesIncome,
+                    bulkCashSales: stats.bulkCashSales,
+                    bulkDebtSales: stats.bulkDebtSales,
+                    totalExpenses: stats.totalExpense,
+                    totalCost: stats.totalCost,
+                    grossProfit: stats.grossProfit,
+                    netProfit: stats.netProfit,
                     orderCount,
                     debtOrderCount,
-                    totalProductsSold,
+                    totalProductsSold: stats.totalQuantity,
                     paymentCount: payments.length,
-                    expenseCount: expenses.length
+                    expenseCount: expenses.length,
+                    cancelledBulkSales: stats.cancelledBulkSales
                 },
                 breakdown: {
                     topExpenseCategories: getTopExpenseCategories(expenses),
-                    paymentMethods: getPaymentMethodBreakdown(orders, payments)
+                    paymentMethods: getPaymentMethodBreakdown({
+                        orders,
+                        payments,
+                        bulkSales,
+                        bulkRange
+                    })
                 }
             };
 
-            setCachedReport(cacheKey, response);
             res.json(response);
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -227,67 +176,52 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
                 return res.status(400).json({ error: 'Başlangıç ve bitiş tarihleri gerekli' });
             }
 
-            const start = parseLocalDate(startDate);
-            const end = parseLocalDate(endDate, true);
-            const dateFilter = { date: { $gte: start, $lte: end } };
+            const range = getQueryDateRange(startDate, endDate);
+            const bulkRange = { start: range.start, end: range.end };
 
-            const cacheKey = getReportCacheKey(req);
-            const cached = getCachedReport(cacheKey);
-            if (cached) return res.json(cached);
+            const [orders, payments, bulkSales, products, expenses] = await Promise.all([
+                Order.find({ status: 'Teslim Edildi', ...range.dateFilter }).lean(),
+                Payment.find({ ...range.dateFilter, writtenOff: { $ne: true } }).lean(),
+                BulkSale.find().lean(),
+                Product.find().lean(),
+                Expense.find(range.dateFilter).lean()
+            ]);
 
-            const orders = await Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean();
-            const payments = await Payment.find(dateFilter).lean();
-            const bulkSales = await BulkSale.find({ createdAt: dateFilter.date }).lean();
-
-            const directSales = orders.reduce((acc, o) => {
-                if (o.paymentMethod !== 'Borç' && o.items.length > 0) {
-                    return acc + o.totalAmount;
-                }
-                return acc;
-            }, 0);
-
-            const collections = payments.reduce((acc, p) => acc + p.amount, 0);
-            const bulkSalesIncome = bulkSales.reduce((acc, bs) => acc + (bs.totalAmount || 0), 0);
-
-            const totalIncome = directSales + collections + bulkSalesIncome;
-
-            const products = await Product.find().lean();
-            const productCostMap = {};
-            products.forEach(p => productCostMap[p._id.toString()] = p.unitPrice);
-
-            let totalCost = 0;
-            let costByProduct = [];
+            const stats = calculateFinanceStats({
+                orders,
+                payments,
+                expenses,
+                bulkSales,
+                products,
+                bulkRange
+            });
+            const productSales = summarizeProductSales({
+                orders,
+                bulkSales,
+                products,
+                bulkRange
+            });
             const productCosts = {};
 
-            orders.forEach(o => {
-                if (o.items.length > 0) {
-                    o.items.forEach(item => {
-                        const cost = (productCostMap[item.productId] || 0) * item.quantity;
-                        totalCost += cost;
-
-                        if (!productCosts[item.productName]) {
-                            productCosts[item.productName] = {
-                                productName: item.productName,
-                                quantity: 0,
-                                cost: 0,
-                                revenue: 0
-                            };
-                        }
-                        productCosts[item.productName].quantity += item.quantity;
-                        productCosts[item.productName].cost += cost;
-                        productCosts[item.productName].revenue += item.total || (item.quantity * item.price);
-                    });
+            productSales.forEach((sale) => {
+                if (!productCosts[sale.productName]) {
+                    productCosts[sale.productName] = {
+                        productName: sale.productName,
+                        quantity: 0,
+                        cost: 0,
+                        revenue: 0
+                    };
                 }
+                productCosts[sale.productName].quantity += sale.totalQuantity;
+                productCosts[sale.productName].cost += sale.totalCost;
+                productCosts[sale.productName].revenue += sale.totalRevenue;
             });
 
-            costByProduct = Object.values(productCosts).map(p => ({
+            const costByProduct = Object.values(productCosts).map(p => ({
                 ...p,
                 profit: p.revenue - p.cost,
-                margin: p.revenue > 0 ? ((p.revenue - p.cost) / p.revenue * 100).toFixed(2) : 0
-            }));
-
-            const expenses = await Expense.find(dateFilter).lean();
-            const totalExpenses = expenses.reduce((acc, e) => acc + e.amount, 0);
+                margin: p.revenue > 0 ? parseFloat(((p.revenue - p.cost) / p.revenue * 100).toFixed(2)) : 0
+            })).sort((a, b) => b.cost - a.cost);
 
             const expensesByCategory = {};
             expenses.forEach(e => {
@@ -297,25 +231,30 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
                 expensesByCategory[e.category].total += e.amount;
                 expensesByCategory[e.category].count += 1;
             });
-
             const expenseBreakdown = Object.values(expensesByCategory).sort((a, b) => b.total - a.total);
 
-            const grossProfit = totalIncome - totalCost;
-            const netProfit = grossProfit - totalExpenses;
+            const totalIncome = stats.totalSales;
+            const totalCost = stats.totalCost;
+            const totalExpenses = stats.totalExpense;
+            const grossProfit = stats.grossProfit;
+            const netProfit = stats.netProfit;
             const profitMargin = totalIncome > 0 ? ((netProfit / totalIncome) * 100).toFixed(2) : 0;
             const grossMargin = totalIncome > 0 ? ((grossProfit / totalIncome) * 100).toFixed(2) : 0;
 
             const response = {
-                period: { startDate: start, endDate: end },
+                period: { startDate: range.start, endDate: range.end },
                 income: {
-                    directSales,
-                    collections,
-                    bulkSalesIncome,
+                    directSales: stats.directSales,
+                    collections: stats.collections,
+                    cashInflow: stats.cashInflow,
+                    bulkSalesIncome: stats.bulkSalesIncome,
+                    bulkCashSales: stats.bulkCashSales,
+                    bulkDebtSales: stats.bulkDebtSales,
                     total: totalIncome
                 },
                 costs: {
                     totalCost,
-                    byProduct: costByProduct.sort((a, b) => b.cost - a.cost)
+                    byProduct: costByProduct
                 },
                 expenses: {
                     total: totalExpenses,
@@ -332,10 +271,10 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale, getReportCacheKe
                     totalCost,
                     totalExpenses,
                     netProfit
-                }
+                },
+                cancelledBulkSales: stats.cancelledBulkSales
             };
 
-            setCachedReport(cacheKey, response);
             res.json(response);
         } catch (err) {
             res.status(500).json({ error: err.message });

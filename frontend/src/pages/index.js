@@ -10,3 +10,4 @@ export { default as Orders } from './Orders';
 export { default as BulkSales } from './BulkSales';
 export { default as Debts } from './Debts';
 export { default as Finance } from './Finance';
+export { default as Reports } from './Reports';

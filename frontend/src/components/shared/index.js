@@ -8,3 +8,5 @@ export { default as LoadingSpinner } from './LoadingSpinner';
 export { default as ConfirmationModal } from './ConfirmationModal';
 export { default as PrintHeader } from './PrintHeader';
 export { default as Sidebar } from './Sidebar';
+export { default as ErrorState } from './ErrorState';
+export { default as ErrorBoundary } from './ErrorBoundary';

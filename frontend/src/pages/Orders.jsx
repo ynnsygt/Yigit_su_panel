@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
   Plus, Trash2, Edit, FileDown, Search, X, 
@@ -6,31 +7,48 @@ import {
   RotateCcw, ChevronRight, Tag, Banknote, Filter
 } from 'lucide-react';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import { formatCurrencyForExcel, formatDateForExcel } from '../utils/excelExporter';
-import { generateSectionedExcel, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString, getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
-import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader } from '../components/shared';
+import { useServerClock } from '../hooks/useServerClock';
+import { useToast } from '../hooks/useToast';
+import { useConfirmation } from '../hooks/useConfirmation';
+import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
+import { getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
+import { getBulkSaleDeliveryEvents, filterBulkSaleEventsByRange } from '../utils/bulkSaleHelpers';
+import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
+import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
 
 const Orders = () => {
+  const navigate = useNavigate();
+  const {
+    isReady,
+    startDate,
+    setStartDate,
+    endDate,
+    setEndDate,
+    serverTimezoneOffsetMinutes
+  } = useServerClock();
+  const { toast, show: showToastMessage, close: closeToast } = useToast();
+  const {
+    confirmation: deleteModal,
+    request: requestDeleteConfirmation,
+    confirm: confirmDeleteOrderAction,
+    cancel: cancelDeleteOrder
+  } = useConfirmation();
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [bulkSales, setBulkSales] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [editingOrderId, setEditingOrderId] = useState(null);
-  const [toast, setToast] = useState(null);
-  const [deleteModal, setDeleteModal] = useState({ show: false, id: null });
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersLimit] = useState(50);
   const [ordersHasMore, setOrdersHasMore] = useState(true);
-  const [startDate, setStartDate] = useState(getLocalDateString());
-  const [endDate, setEndDate] = useState(getLocalDateString());
-
-  const showToastMessage = (message, type) => setToast({ message, type });
 
   const [cart, setCart] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(''); 
@@ -43,15 +61,17 @@ const Orders = () => {
   const [quantity, setQuantity] = useState(''); 
   const [customPrice, setCustomPrice] = useState(''); 
   const [isPriceFromHistory, setIsPriceFromHistory] = useState(false);
-  const [serverOffsetMs, setServerOffsetMs] = useState(0);
-  const [serverTimezoneOffsetMinutes, setServerTimezoneOffsetMinutes] = useState(null);
   const debouncedCustomerSearch = useDebouncedValue(customerSearch, 300);
 
   const fetchData = useCallback(async (page = 1, append = false) => {
+    if (!isReady) return;
     setIsLoading(true);
+    setLoadError('');
     try {
       const [ordRes, prodRes, custRes, bulkRes] = await Promise.all([
-        axios.get(`${API_URL}/api/orders`, { params: { page, limit: ordersLimit } }),
+        axios.get(`${API_URL}/api/orders`, {
+          params: { page, limit: ordersLimit, startDate, endDate }
+        }),
         axios.get(`${API_URL}/api/products`),
         axios.get(`${API_URL}/api/customers`),
         axios.get(`${API_URL}/api/bulk-sales`)
@@ -67,77 +87,48 @@ const Orders = () => {
         setOrdersPage(pagination.page);
         setOrdersHasMore(pagination.page < pagination.totalPages);
       } else {
+        setOrdersPage(page);
         setOrdersHasMore(orderList.length >= ordersLimit);
       }
-    } catch (err) { console.error(err); } finally { setIsLoading(false); }
-  }, [ordersLimit]);
-  useEffect(() => { fetchData(1, false); }, [fetchData]);
+    } catch (err) {
+      console.error(err);
+      setLoadError(getApiErrorMessage(err, 'Siparişler yüklenemedi'));
+    } finally { setIsLoading(false); }
+  }, [isReady, startDate, endDate, ordersLimit]);
 
   useEffect(() => {
-    const initServerTime = async () => {
-      try {
-        const res = await axios.get(`${API_URL}/api/system/time`);
-        const serverNow = new Date(res.data.now);
-        const clientNow = new Date();
-        const offset = serverNow.getTime() - clientNow.getTime();
-        setServerOffsetMs(offset);
-        if (typeof res.data.timezoneOffsetMinutes === 'number') {
-          setServerTimezoneOffsetMinutes(res.data.timezoneOffsetMinutes);
-        }
-        const serverDate = res.data.date || getLocalDateString(serverNow);
-        setStartDate(serverDate);
-        setEndDate(serverDate);
-      } catch (err) {
-        console.error(err);
-      }
-    };
+    if (!isReady) return;
+    fetchData(1, false);
+  }, [fetchData, isReady]);
 
-    initServerTime();
-  }, []);
+  const activeOrders = orders.filter(o => o.status !== 'Teslim Edildi');
+  const completedOrders = orders.filter(o => o.status === 'Teslim Edildi');
 
-    const filteredOrders = orders.filter(order => {
-      const orderDate = new Date(order.date);
-      const { start, end } = serverTimezoneOffsetMinutes === null
-        ? getLocalDayRange(startDate, endDate)
-        : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
-      return orderDate >= start && orderDate <= end;
-    });
+  const bulkRange = serverTimezoneOffsetMinutes === null
+    ? getLocalDayRange(startDate, endDate)
+    : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
 
-  const activeOrders = filteredOrders.filter(o => o.status !== 'Teslim Edildi');
-  const completedOrders = filteredOrders.filter(o => o.status === 'Teslim Edildi');
+  const completedBulkSales = (bulkSales || []).flatMap((bs) => {
+    const events = filterBulkSaleEventsByRange(
+      getBulkSaleDeliveryEvents(bs),
+      bulkRange
+    );
 
-  const filteredBulkSales = (bulkSales || []).filter((bs) => {
-    const dateValue = bs.updatedAt || bs.createdAt;
-    if (!dateValue) return false;
-    const saleDate = new Date(dateValue);
-    const { start, end } = serverTimezoneOffsetMinutes === null
-      ? getLocalDayRange(startDate, endDate)
-      : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
-    return saleDate >= start && saleDate <= end;
-  });
-
-  const completedBulkSales = filteredBulkSales
-    .map((bs) => {
-      const deliveredItems = (bs.items || []).filter((item) => (item.delivered || 0) > 0);
-      if (deliveredItems.length === 0) return null;
-      const deliveredAmount = deliveredItems.reduce(
-        (sum, item) => sum + (item.delivered || 0) * (item.unitPrice || 0),
-        0
-      );
-      return {
-        _id: `bulk-${bs._id}`,
+    return events
+      .filter((event) => event.quantity > 0)
+      .map((event, index) => ({
+        _id: `bulk-${bs._id}-${index}-${new Date(event.date).getTime()}`,
         customerName: bs.customer?.name || 'Müşteri',
-        items: deliveredItems.map((item) => ({
-          productName: item.product?.name || item.productName || item.name || 'Ürün',
-          quantity: item.delivered || 0
-        })),
-        totalAmount: deliveredAmount,
+        items: [{
+          productName: event.productName || 'Ürün',
+          quantity: event.quantity
+        }],
+        totalAmount: event.quantity * event.unitPrice,
         paymentMethod: bs.paymentMethod || '-',
-        date: bs.updatedAt || bs.createdAt,
+        date: event.date,
         isBulkSale: true
-      };
-    })
-    .filter(Boolean);
+      }));
+  });
 
   const completedOrdersWithBulk = [...completedOrders, ...completedBulkSales]
     .sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -192,8 +183,7 @@ const Orders = () => {
       addSummarySection(summaryRows)
     ];
 
-    generateSectionedExcel(sections, 'Siparişler', 'siparisler');
-    setTimeout(() => showToastMessage('Excel dosyası indirildi', 'success'), 500);
+    exportSectionedExcelWithToast(sections, 'Siparişler', 'siparisler', showToastMessage);
   };
 
   useEffect(() => {
@@ -201,27 +191,6 @@ const Orders = () => {
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
   }, []);
-
-  useEffect(() => {
-    let timerId;
-    const scheduleMidnightReset = () => {
-      const serverNow = new Date(Date.now() + serverOffsetMs);
-      const nextMidnight = new Date(serverNow);
-      nextMidnight.setHours(24, 0, 0, 0);
-      const msUntilMidnight = nextMidnight.getTime() - serverNow.getTime();
-      timerId = setTimeout(() => {
-        const nowServer = new Date(Date.now() + serverOffsetMs);
-        const today = getLocalDateString(nowServer);
-        setStartDate(today);
-        setEndDate(today);
-        fetchData(1, false);
-        scheduleMidnightReset();
-      }, msUntilMidnight + 50);
-    };
-
-    scheduleMidnightReset();
-    return () => clearTimeout(timerId);
-  }, [serverOffsetMs, fetchData]);
 
   useEffect(() => {
       if (selectedProduct) {
@@ -288,13 +257,30 @@ const Orders = () => {
   const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setHighlightedIndex(-1); };
 
   const handleSaveOrder = async () => {
+    if (isSubmitting) return;
     if (!selectedCustomer) { showToastMessage("Lütfen bir müşteri seçiniz.", "error"); return; }
     if (cart.length === 0) { showToastMessage("Sepetiniz boş. Lütfen ürün ekleyiniz.", "error"); return; }
     const customerDetails = customers.find(c => c._id === selectedCustomer);
-    if(editingOrderId) await axios.delete(`${API_URL}/api/orders/${editingOrderId}`);
-    const newOrder = { customerName: customerDetails.name, customerId: customerDetails._id, items: cart, totalAmount: calculateTotal() };
-    try { await axios.post(`${API_URL}/api/orders`, newOrder); handleCloseModal(); fetchData(1, false); showToastMessage('Sipariş girme başarılı', 'success'); } 
-    catch (err) { showToastMessage(err.response?.data?.error || "Sipariş girme başarısız", 'error'); }
+    if (!customerDetails) { showToastMessage("Müşteri bulunamadı.", "error"); return; }
+    const orderPayload = { customerName: customerDetails.name, customerId: customerDetails._id, items: cart, totalAmount: calculateTotal() };
+    setIsSubmitting(true);
+    try {
+      if (editingOrderId) {
+        await axios.put(`${API_URL}/api/orders/${editingOrderId}`, orderPayload);
+        handleCloseModal();
+        fetchData(1, false);
+        showToastMessage('Sipariş güncelleme başarılı', 'success');
+      } else {
+        await axios.post(`${API_URL}/api/orders`, orderPayload);
+        handleCloseModal();
+        fetchData(1, false);
+        showToastMessage('Sipariş girme başarılı', 'success');
+      }
+    } catch (err) {
+      showToastMessage(getApiErrorMessage(err, editingOrderId ? "Sipariş güncelleme başarısız" : "Sipariş girme başarısız"), 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleEditOrder = (order) => {
@@ -309,41 +295,48 @@ const Orders = () => {
       showToastMessage("⚠️ Borç siparişi silmeniz bu borcu sileceği anlamına gelir!", "error");
       return;
     }
-    setDeleteModal({ show: true, id }); 
+    requestDeleteConfirmation(id);
   };
 
-  const confirmDeleteOrder = async () => { if(!deleteModal.id) return; try { await axios.delete(`${API_URL}/api/orders/${deleteModal.id}`); fetchData(1, false); showToastMessage('Sipariş silindi', 'success');} catch { showToastMessage("İşlem başarısız", 'error'); } finally { cancelDeleteOrder(); } };
+  const confirmDeleteOrder = async (id) => {
+    if (!id || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await axios.delete(`${API_URL}/api/orders/${id}`);
+      fetchData(1, false);
+      showToastMessage('Sipariş silindi', 'success');
+    } catch (error) {
+      showToastMessage(getApiErrorMessage(error, "İşlem başarısız"), 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
   
   const openPaymentModal = (id) => { setSelectedOrderId(id); setShowPaymentModal(true); };
   
   const handleDeliver = async (method) => {
-    if (method === 'Borç') {
-      try {
-        await axios.put(`${API_URL}/api/orders/${selectedOrderId}/status`, { status: 'Teslim Edildi', paymentMethod: 'Borç' });
-        setShowPaymentModal(false);
-        fetchData(1, false);
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await axios.put(`${API_URL}/api/orders/${selectedOrderId}/status`, { status: 'Teslim Edildi', paymentMethod: method });
+      setShowPaymentModal(false);
+      fetchData(1, false);
+      if (method === 'Borç') {
         showToastMessage('Borç kaydedildi. Borçlar sekmesine yönlendiriliyor...', 'success');
         setTimeout(() => {
-          window.location.href = '/#/debts';
+          navigate('/debts');
         }, 1000);
-      } catch {
-        showToastMessage("İşlem başarısız", 'error');
-      }
-    } else {
-      try {
-        await axios.put(`${API_URL}/api/orders/${selectedOrderId}/status`, { status: 'Teslim Edildi', paymentMethod: method });
-        setShowPaymentModal(false);
-        fetchData(1, false);
+      } else {
         showToastMessage('Sipariş teslim edildi', 'success');
-      } catch {
-        showToastMessage("İşlem başarısız", 'error');
       }
+    } catch (error) {
+      showToastMessage(getApiErrorMessage(error, "İşlem başarısız"), 'error');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const getPaymentColor = (method) => { switch(method) { case 'Borç': return 'text-red-500 font-bold'; case 'Nakit': return 'text-green-400'; case 'K.Kartı': return 'text-purple-400'; case 'IBAN': return 'text-blue-400'; default: return 'text-gray-400'; } };
-
-  const cancelDeleteOrder = () => { setDeleteModal({ show: false, id: null }); };
 
   const handleLoadMore = () => {
     if (!ordersHasMore) return;
@@ -354,9 +347,9 @@ const Orders = () => {
 
   return (
     <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
-      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+      {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
       <PrintHeader title="SİPARİŞ DÖKÜMÜ & CİRO RAPORU" />
-      <ConfirmationModal isOpen={deleteModal.show} message="Bu siparişi silmek istediğinize emin misiniz?" onConfirm={confirmDeleteOrder} onCancel={cancelDeleteOrder}/>
+      <ConfirmationModal isOpen={deleteModal.show} message="Bu siparişi silmek istediğinize emin misiniz?" onConfirm={() => confirmDeleteOrderAction(confirmDeleteOrder)} onCancel={cancelDeleteOrder}/>
       
       <div className="flex justify-between items-center mb-8 no-print">
         <div><h1 className="text-3xl font-bold">Sipariş Yönetimi</h1></div>
@@ -370,6 +363,12 @@ const Orders = () => {
           <button onClick={() => setShowModal(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg flex items-center gap-2 shadow-lg font-bold"><Plus size={24} /> Sipariş Gir</button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="mb-6 no-print">
+          <ErrorState message={loadError} onRetry={() => fetchData(1, false)} />
+        </div>
+      )}
 
       <div className="mb-12">
         <h2 className="text-xl font-bold text-yellow-400 mb-4 flex items-center gap-2 print:text-black">
@@ -479,7 +478,7 @@ const Orders = () => {
                 <div className="w-1/2 p-8 bg-gray-800 flex flex-col relative">
                     <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2"><ShoppingCart /> Sepetim</h2>
                     <div className="flex-1 overflow-y-auto space-y-3 mb-20">{cart.length === 0 ? (<div className="text-gray-500 text-center mt-20">Sepetiniz boş.</div>) : (cart.map((item, idx) => (<div key={idx} className="bg-gray-700 p-4 rounded flex justify-between items-center animate-fade-in-down"><div><div className="font-bold text-white">{item.productName}</div><div className="text-sm text-gray-400">{item.quantity} Adet x {item.price} ₺</div></div><div className="flex items-center gap-4"><span className="font-bold text-blue-300">{item.total} ₺</span><button onClick={() => removeFromCart(idx)} className="text-red-400 hover:text-red-200"><Trash2 size={18}/></button></div></div>)))}</div>
-                    <div className="absolute bottom-0 left-0 w-full p-8 border-t border-gray-700 bg-gray-800"><div className="flex justify-between items-center mb-4 text-xl"><span className="text-gray-400">Genel Toplam:</span><span className="font-bold text-green-400">{calculateTotal()} ₺</span></div><button onClick={handleSaveOrder} className="w-full bg-green-600 hover:bg-green-700 text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-transform active:scale-95">{editingOrderId ? 'GÜNCELLE' : '✅ SEPETİ ONAYLA'}</button></div>
+                    <div className="absolute bottom-0 left-0 w-full p-8 border-t border-gray-700 bg-gray-800"><div className="flex justify-between items-center mb-4 text-xl"><span className="text-gray-400">Genel Toplam:</span><span className="font-bold text-green-400">{calculateTotal()} ₺</span></div><button onClick={handleSaveOrder} disabled={isSubmitting} className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-transform active:scale-95">{isSubmitting ? 'Kaydediliyor...' : (editingOrderId ? 'GÜNCELLE' : '✅ SEPETİ ONAYLA')}</button></div>
                 </div>
             </div>
         </div>
@@ -489,7 +488,7 @@ const Orders = () => {
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print">
             <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 text-center w-96">
                 <h3 className="text-xl font-bold mb-6">Ödeme Yöntemi Seçiniz</h3>
-                <div className="grid grid-cols-2 gap-4"><button onClick={() => handleDeliver('Nakit')} className="bg-green-600 p-4 rounded hover:bg-green-700 font-bold">💵 Nakit</button><button onClick={() => handleDeliver('K.Kartı')} className="bg-purple-600 p-4 rounded hover:bg-purple-700 font-bold">💳 K.Kartı</button><button onClick={() => handleDeliver('IBAN')} className="bg-blue-600 p-4 rounded hover:bg-blue-700 font-bold">🏦 IBAN</button><button onClick={() => handleDeliver('Borç')} className="bg-red-600 p-4 rounded hover:bg-red-700 font-bold">📒 Borç</button></div>
+                <div className="grid grid-cols-2 gap-4"><button onClick={() => handleDeliver('Nakit')} disabled={isSubmitting} className="bg-green-600 p-4 rounded hover:bg-green-700 disabled:opacity-50 font-bold">💵 Nakit</button><button onClick={() => handleDeliver('K.Kartı')} disabled={isSubmitting} className="bg-purple-600 p-4 rounded hover:bg-purple-700 disabled:opacity-50 font-bold">💳 K.Kartı</button><button onClick={() => handleDeliver('IBAN')} disabled={isSubmitting} className="bg-blue-600 p-4 rounded hover:bg-blue-700 disabled:opacity-50 font-bold">🏦 IBAN</button><button onClick={() => handleDeliver('Borç')} disabled={isSubmitting} className="bg-red-600 p-4 rounded hover:bg-red-700 disabled:opacity-50 font-bold">📒 Borç</button></div>
                 <button onClick={() => setShowPaymentModal(false)} className="mt-6 w-full bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg font-bold">❌ İptal Et</button>
             </div>
         </div>
