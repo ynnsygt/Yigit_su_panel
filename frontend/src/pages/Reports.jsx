@@ -46,35 +46,54 @@ const Reports = () => {
   const [summaryData, setSummaryData] = useState(null);
   const [profitData, setProfitData] = useState(null);
   const [salesData, setSalesData] = useState({ sales: [], pagination: null });
+  const [reportRange, setReportRange] = useState(null);
 
-  const fetchReports = useCallback(async (selectedPeriod = period, selectedPage = page) => {
+  const fetchSales = useCallback(async (selectedPage, range) => {
+    setLoadError('');
+    try {
+      const salesRes = await axios.get(`${API_URL}/api/reports/product-sales`, {
+        params: { startDate: range.startDate, endDate: range.endDate, page: selectedPage, limit: 10 }
+      });
+      setSalesData(salesRes.data);
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Ürün satışları yüklenemedi'));
+    }
+  }, []);
+
+  const fetchPeriodData = useCallback(async (selectedPeriod) => {
     setIsLoading(true);
     setLoadError('');
+    setReportRange(null);
+    setSalesData({ sales: [], pagination: null });
     try {
       const summaryRes = await axios.get(`${API_URL}/api/reports/summary`, {
         params: { period: selectedPeriod }
       });
       const summary = summaryRes.data;
       setSummaryData(summary);
-      const startDate = getLocalDateString(new Date(summary.startDate));
-      const endDate = getLocalDateString(new Date(summary.endDate));
+      const startDate = summary.dateRange?.startDate || getLocalDateString(new Date(summary.startDate));
+      const endDate = summary.dateRange?.endDate || getLocalDateString(new Date(summary.endDate));
 
-      const [profitRes, salesRes] = await Promise.all([
-        axios.get(`${API_URL}/api/reports/profit-loss`, { params: { startDate, endDate } }),
-        axios.get(`${API_URL}/api/reports/product-sales`, { params: { startDate, endDate, page: selectedPage, limit: 10 } })
-      ]);
+      const profitRes = await axios.get(`${API_URL}/api/reports/profit-loss`, {
+        params: { startDate, endDate }
+      });
       setProfitData(profitRes.data);
-      setSalesData(salesRes.data);
+      setReportRange({ startDate, endDate });
     } catch (err) {
       setLoadError(getApiErrorMessage(err, 'Rapor verileri yüklenemedi'));
     } finally {
       setIsLoading(false);
     }
-  }, [period, page]);
+  }, []);
 
   useEffect(() => {
-    fetchReports(period, page);
-  }, [period, page, fetchReports]);
+    fetchPeriodData(period);
+  }, [period, fetchPeriodData]);
+
+  useEffect(() => {
+    if (!reportRange) return;
+    fetchSales(page, reportRange);
+  }, [page, reportRange, fetchSales]);
 
   const handlePeriodChange = (value) => {
     setPeriod(value);
@@ -137,7 +156,7 @@ const Reports = () => {
       {isLoading ? (
         <LoadingSpinner />
       ) : loadError ? (
-        <ErrorState message={loadError} onRetry={() => fetchReports(period, page)} />
+        <ErrorState message={loadError} onRetry={() => fetchPeriodData(period)} />
       ) : (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">

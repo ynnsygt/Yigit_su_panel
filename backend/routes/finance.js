@@ -7,12 +7,14 @@ const {
     filterBulkSaleEventsByRange
 } = require('../utils/bulkSaleHelpers');
 const { normalizePaymentMethod } = require('../utils/paymentMethods');
+const { filterDebtOrders } = require('../utils/debtHelpers');
 const { getQueryDateRange } = require('../utils/reportHelpers');
+const { respondWithError } = require('../utils/routeErrors');
 
 module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
     const router = express.Router();
 
-    router.get('/stats', async (req, res) => {
+    router.get('/stats', async (req, res, next) => {
         try {
             const { startDate, endDate, category } = req.query;
             const range = getQueryDateRange(startDate, endDate);
@@ -29,11 +31,11 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
 
             const [debtOrders, debtPayments, debtBulkSales] = range
                 ? await Promise.all([
-                    Order.find({ status: 'Teslim Edildi', paymentMethod: 'Borç' }).lean(),
+                    Order.find({ status: 'Teslim Edildi' }).lean().then(filterDebtOrders),
                     Payment.find({ writtenOff: { $ne: true } }).lean(),
                     BulkSale.find().lean()
                 ])
-                : [orders, payments, bulkSales];
+                : [filterDebtOrders(orders), payments, bulkSales];
 
             const stats = calculateFinanceStats({
                 orders,
@@ -69,17 +71,23 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             } = stats;
 
             let transactions = [
-                ...orders.map(o => ({
-                    type: o.paymentMethod === 'Borç' ? 'Borç Kaydı' : 'Gelir',
-                    category: o.items.length === 0 ? 'Manuel Borç Ekleme' : (o.paymentMethod === 'Borç' ? 'Borçlar' : 'Sipariş Gelirleri'),
-                    date: o.date,
-                    amount: o.totalAmount,
-                    desc: o.items.length === 0 ? `Manuel Borç (${o.customerName})` : (o.paymentMethod === 'Borç' ? `Borç Kaydı - Sipariş (${o.customerName})` : `Sipariş (${o.customerName})`),
-                    method: o.paymentMethod,
-                    sourceType: o.items.length === 0 ? 'manual-debt' : 'order',
-                    sourceId: o._id,
-                    note: o.note || ''
-                })),
+                ...orders.map(o => {
+                    const items = Array.isArray(o.items) ? o.items : [];
+                    const method = normalizePaymentMethod(o.paymentMethod);
+                    const isDebt = method === 'Borç';
+                    const isManual = items.length === 0;
+                    return {
+                        type: isDebt ? 'Borç Kaydı' : 'Gelir',
+                        category: isManual ? 'Manuel Borç Ekleme' : (isDebt ? 'Borçlar' : 'Sipariş Gelirleri'),
+                        date: o.date,
+                        amount: o.totalAmount,
+                        desc: isManual ? `Manuel Borç (${o.customerName})` : (isDebt ? `Borç Kaydı - Sipariş (${o.customerName})` : `Sipariş (${o.customerName})`),
+                        method: o.paymentMethod,
+                        sourceType: isManual ? 'manual-debt' : 'order',
+                        sourceId: o._id,
+                        note: o.note || ''
+                    };
+                }),
                 ...expenses.map(e => ({
                     type: 'Gider',
                     category: e.category,
@@ -108,7 +116,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
                     const isDebtSale = normalizePaymentMethod(bs.paymentMethod) === 'Borç';
                     return events.map(event => ({
                         type: isDebtSale ? 'Borç Kaydı' : 'Gelir',
-                        category: 'Toplu Satış Geliri',
+                        category: isDebtSale ? 'Toplu Satış Borçları' : 'Toplu Satış Geliri',
                         date: event.date,
                         amount: event.quantity * event.unitPrice,
                         desc: `Toplu Satış - ${event.productName} (${bs.customer?.name || 'Müşteri'})`,
@@ -154,7 +162,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             };
             res.json(response);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 

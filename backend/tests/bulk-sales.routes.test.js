@@ -64,9 +64,7 @@ test('DELETE /api/bulk-sales/:id cancels once and is idempotent on repeat', asyn
     assert.equal(harness.bulkSale.isCancelled, true);
     assert.equal(harness.bulkSale.cancelledRemainingQty, 5);
     assert.equal(harness.bulkSale.cancelledRemainingValue, 40);
-    assert.equal(harness.expenses.length, 1);
-    assert.equal(harness.expenses[0].amount, 40);
-    assert.equal(harness.expenses[0].category, 'Zayi/Fire');
+    assert.equal(harness.expenses.length, 0);
 
     const secondRes = await fetch(`${server.baseUrl}/${bulkSaleId}`, { method: 'DELETE' });
     const secondBody = await secondRes.json();
@@ -74,7 +72,7 @@ test('DELETE /api/bulk-sales/:id cancels once and is idempotent on repeat', asyn
     assert.equal(secondRes.status, 200);
     assert.equal(secondBody.alreadyCancelled, true);
     assert.equal(secondBody.undeliveredValue, 40);
-    assert.equal(harness.expenses.length, 1);
+    assert.equal(harness.expenses.length, 0);
   } finally {
     await server.close();
   }

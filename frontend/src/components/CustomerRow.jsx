@@ -4,8 +4,13 @@ import { Edit, Trash2, Save, X } from 'lucide-react';
 const CustomerRow = ({ customer, index, onUpdateCustomer, onDeleteCustomer }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [editData, setEditData] = useState({ name: customer.name, phone: customer.phone, address: customer.address, note: customer.note });
-  const handleSave = () => { onUpdateCustomer(customer._id, editData); setIsEditing(false); };
-  const handleCancel = () => { setIsEditing(false); setEditData({ name: customer.name, phone: customer.phone, address: customer.address, note: customer.note }); };
+  const getCustomerEditData = () => ({ name: customer.name || '', phone: customer.phone || '', address: customer.address || '', note: customer.note || '' });
+  const handleEditStart = () => { setEditData(getCustomerEditData()); setIsEditing(true); };
+  const handleSave = async () => {
+    const success = await onUpdateCustomer(customer._id, editData);
+    if (success) setIsEditing(false);
+  };
+  const handleCancel = () => { setIsEditing(false); setEditData(getCustomerEditData()); };
 
   if (isEditing) {
     return (
@@ -28,7 +33,7 @@ const CustomerRow = ({ customer, index, onUpdateCustomer, onDeleteCustomer }) =>
       <td className="p-4 text-gray-400 text-sm italic max-w-xs truncate print:text-black print:whitespace-normal">{customer.note || '-'}</td>
       <td className="p-4 text-right no-print">
         <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button onClick={() => setIsEditing(true)} className="p-1.5 text-blue-400 hover:bg-blue-900/50 rounded"><Edit size={18} /></button>
+            <button onClick={handleEditStart} className="p-1.5 text-blue-400 hover:bg-blue-900/50 rounded"><Edit size={18} /></button>
             <button onClick={() => onDeleteCustomer(customer._id)} className="p-1.5 text-red-400 hover:bg-red-900/50 rounded"><Trash2 size={18} /></button>
         </div>
       </td>

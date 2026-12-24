@@ -84,14 +84,16 @@ const Customers = () => {
   };
   
   const handleUpdateCustomer = async (id, updatedData) => { 
-    if (isSubmitting) return;
+    if (isSubmitting) return false;
     setIsSubmitting(true);
     try { 
       await axios.put(`${API_URL}/api/customers/${id}`, updatedData); 
       fetchCustomers(); 
       showToast("Müşteri güncellendi", 'success'); 
+      return true;
     } catch (error) { 
       showToast(getApiErrorMessage(error, 'Güncelleme başarısız'), 'error'); 
+      return false;
     } finally {
       setIsSubmitting(false);
     }

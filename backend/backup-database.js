@@ -24,10 +24,9 @@ async function backupDatabase() {
         });
         console.log('✅ MongoDB Bağlantısı Başarılı\n');
 
-        // Yedekleme klasörü oluştur
         const backupDir = path.join(__dirname, 'backups');
         if (!fs.existsSync(backupDir)) {
-            fs.mkdirSync(backupDir);
+            await fs.promises.mkdir(backupDir, { recursive: true });
             console.log(`📁 Yedekleme klasörü oluşturuldu: ${backupDir}\n`);
         }
 
@@ -61,15 +60,13 @@ async function backupDatabase() {
             collections: collectionData
         });
 
-        // JSON dosyasına yaz
-        fs.writeFileSync(backupFile, JSON.stringify(backup, null, 2), 'utf8');
-        
-        const fileSize = (fs.statSync(backupFile).size / 1024).toFixed(2);
+        await fs.promises.writeFile(backupFile, JSON.stringify(backup, null, 2), 'utf8');
+
+        const fileSize = ((await fs.promises.stat(backupFile)).size / 1024).toFixed(2);
         console.log(`\n💾 Yedekleme dosyası: ${backupFile}`);
         console.log(`📊 Dosya boyutu: ${fileSize} KB`);
 
-        // Son 5 yedeklemeyi koru, eski olanları sil
-        const backups = fs.readdirSync(backupDir)
+        const backups = (await fs.promises.readdir(backupDir))
             .filter(f => f.startsWith('backup_') && f.endsWith('.json'))
             .sort()
             .reverse();
@@ -78,7 +75,7 @@ async function backupDatabase() {
             console.log(`\n🗑️  Eski yedeklemeler temizleniyor (5'ten fazla saklanmayacak)...`);
             for (let i = 5; i < backups.length; i++) {
                 const oldFile = path.join(backupDir, backups[i]);
-                fs.unlinkSync(oldFile);
+                await fs.promises.unlink(oldFile);
                 console.log(`   ✓ Silindi: ${backups[i]}`);
             }
         }

@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { parseLocalDate } = require('./dateHelpers');
+const { parseLocalDate, isValidDateString } = require('./dateHelpers');
 
 const createHttpError = (status, message) => {
     const err = new Error(message);
@@ -77,14 +77,10 @@ const optionalString = (value, label) => {
 
 const optionalDate = (value, label) => {
     if (value === undefined || value === null || value === '') return undefined;
-    if (typeof value !== 'string') {
+    if (!isValidDateString(value)) {
         throw createHttpError(400, `Geçersiz ${label}`);
     }
-    const date = parseLocalDate(value);
-    if (!date || Number.isNaN(date.getTime())) {
-        throw createHttpError(400, `Geçersiz ${label}`);
-    }
-    return date;
+    return parseLocalDate(value);
 };
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

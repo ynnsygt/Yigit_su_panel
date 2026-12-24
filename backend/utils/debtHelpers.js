@@ -10,6 +10,11 @@ const isDeliveredOrder = (order) => Boolean(order) && (
     order.status === undefined || order.status === 'Teslim Edildi'
 );
 
+const isDebtOrder = (order) => isDeliveredOrder(order)
+    && normalizePaymentMethod(order?.paymentMethod) === 'Borç';
+
+const filterDebtOrders = (orders = []) => (orders || []).filter(isDebtOrder);
+
 const getBulkSaleDebtValue = (bulkSale) => {
     if (!bulkSale || bulkSale.debtWrittenOff) return 0;
     if (normalizePaymentMethod(bulkSale.paymentMethod) !== 'Borç') return 0;
@@ -31,7 +36,7 @@ const calculateCustomerDebts = (orders = [], payments = [], bulkSales = []) => {
     };
 
     (orders || []).forEach((order) => {
-        if (!isDeliveredOrder(order) || normalizePaymentMethod(order.paymentMethod) !== 'Borç') return;
+        if (!isDebtOrder(order)) return;
         if (order.customerId === undefined || order.customerId === null) return;
         ensure(order.customerId).debt += toNumber(order.totalAmount);
     });
@@ -59,6 +64,8 @@ const calculateCustomerDebts = (orders = [], payments = [], bulkSales = []) => {
 
 module.exports = {
     isDeliveredOrder,
+    isDebtOrder,
+    filterDebtOrders,
     getBulkSaleDebtValue,
     calculateCustomerDebts
 };

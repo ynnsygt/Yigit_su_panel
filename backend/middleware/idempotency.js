@@ -1,4 +1,5 @@
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_PENDING_TTL_MS = 30 * 1000;
 const DEFAULT_WAIT_MS = 3000;
 const POLL_INTERVAL_MS = 25;
 
@@ -10,7 +11,7 @@ const createMemoryStore = () => {
     const getLiveEntry = (key) => {
         const entry = entries.get(key);
         if (!entry) return null;
-        if (entry.status === 'completed' && entry.expiresAt <= Date.now()) {
+        if (entry.expiresAt <= Date.now()) {
             entries.delete(key);
             return null;
         }
@@ -32,7 +33,7 @@ const createMemoryStore = () => {
             }
             entries.set(key, {
                 status: 'pending',
-                expiresAt: Date.now() + ttlMs
+                expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_PENDING_TTL_MS)
             });
             return { state: 'claimed' };
         },
@@ -73,11 +74,12 @@ const createMemoryStore = () => {
 const createMongoStore = ({ model, pollIntervalMs = 50 }) => ({
     async claim(key, { ttlMs }) {
         const now = Date.now();
+        const pendingExpiresAt = new Date(now + Math.min(ttlMs, DEFAULT_PENDING_TTL_MS));
         try {
             await model.create({
                 key,
                 status: 'pending',
-                expiresAt: new Date(now + ttlMs)
+                expiresAt: pendingExpiresAt
             });
             return { state: 'claimed' };
         } catch (err) {
@@ -91,7 +93,7 @@ const createMongoStore = ({ model, pollIntervalMs = 50 }) => ({
                 {
                     $set: {
                         status: 'pending',
-                        expiresAt: new Date(now + ttlMs)
+                        expiresAt: pendingExpiresAt
                     },
                     $unset: { statusCode: 1, body: 1 }
                 },

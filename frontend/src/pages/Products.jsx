@@ -39,14 +39,16 @@ const Products = () => {
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
   
   const handleUpdateProduct = async (id, updatedData, successMsg = "Güncelleme başarılı") => { 
-    if (isSubmitting) return;
+    if (isSubmitting) return false;
     setIsSubmitting(true);
     try { 
       await axios.put(`${API_URL}/api/products/${id}`, updatedData); 
       fetchProducts(); 
       showToast(successMsg, 'success'); 
+      return true;
     } catch (error) { 
       showToast(getApiErrorMessage(error, "İşlem başarısız"), 'error'); 
+      return false;
     } finally {
       setIsSubmitting(false);
     }

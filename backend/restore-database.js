@@ -10,6 +10,7 @@ const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
 const BulkSale = require('./models/BulkSale');
 const { parseBackupFile, restoreBackupData } = require('./utils/backupHelpers');
+const { withOptionalTransaction } = require('./utils/transaction');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 const BACKUP_DIR = path.join(__dirname, 'backups');
@@ -83,11 +84,15 @@ async function restoreDatabase() {
     try {
         await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 5000 });
         console.log('\n✅ MongoDB Bağlantısı Başarılı');
-        const restored = await restoreBackupData({
-            payload,
-            models,
-            replace: args.replace
-        });
+        const firstModel = Object.values(models)[0];
+        const restored = firstModel
+            ? await withOptionalTransaction(firstModel, (txSession) => restoreBackupData({
+                payload,
+                models,
+                replace: args.replace,
+                session: txSession
+            }))
+            : await restoreBackupData({ payload, models, replace: args.replace });
         console.log('\n✅ Geri yükleme tamamlandı:');
         Object.entries(restored).forEach(([name, count]) => {
             console.log(`   ✓ ${name}: ${count} kayıt`);

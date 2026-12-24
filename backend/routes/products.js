@@ -1,5 +1,6 @@
 const express = require('express');
 const {
+    createHttpError,
     requireObjectId,
     requireString,
     optionalString,
@@ -10,12 +11,13 @@ const {
 } = require('../utils/validation');
 const { withOptionalTransaction } = require('../utils/transaction');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
+const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
-module.exports = ({ Product, Expense }) => {
+module.exports = ({ Product, Expense, Order, BulkSale }) => {
     const router = express.Router();
 
-    router.get('/', async (req, res) => {
+    router.get('/', async (req, res, next) => {
         try {
             const pagination = getPagination(req.query);
 
@@ -30,11 +32,11 @@ module.exports = ({ Product, Expense }) => {
             const products = await Product.find();
             res.json(products);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.post('/', validateBody(schemas.productCreate), async (req, res) => {
+    router.post('/', validateBody(schemas.productCreate), async (req, res, next) => {
         try {
             const productData = {
                 name: requireString(req.body.name, 'Ürün adı'),
@@ -46,11 +48,11 @@ module.exports = ({ Product, Expense }) => {
             const newProduct = await new Product(productData).save();
             res.json(newProduct);
         } catch (err) {
-            res.status(err.status || 400).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.put('/:id', validateBody(schemas.productUpdate), async (req, res) => {
+    router.put('/:id', validateBody(schemas.productUpdate), async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'ürün kimliği');
             const update = {};
@@ -64,11 +66,11 @@ module.exports = ({ Product, Expense }) => {
             if (!updatedProduct) return res.status(404).json({ error: 'Ürün bulunamadı' });
             res.json(updatedProduct);
         } catch (err) {
-            res.status(err.status || 400).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.delete('/:id', async (req, res) => {
+    router.delete('/:id', async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'ürün kimliği');
             const product = await Product.findById(id);
@@ -78,55 +80,92 @@ module.exports = ({ Product, Expense }) => {
                 return res.status(400).json({ error: `Bu ürünün stokta ${product.stock} adedi var. Stokta ürün varken silinemez.` });
             }
 
+            if (Order) {
+                const activeOrder = await Order.findOne({
+                    'items.productId': id,
+                    status: { $ne: 'Teslim Edildi' }
+                });
+                if (activeOrder) {
+                    return res.status(400).json({ error: 'Bu ürün teslim edilmemiş bir siparişte kullanıldığı için silinemez.' });
+                }
+            }
+
+            if (BulkSale) {
+                const activeBulkSale = await BulkSale.findOne({
+                    'items.product._id': id,
+                    isCancelled: { $ne: true },
+                    status: { $nin: ['İptal', 'Tamamlandı'] }
+                });
+                if (activeBulkSale) {
+                    return res.status(400).json({ error: 'Bu ürün devam eden bir toplu satışta kullanıldığı için silinemez.' });
+                }
+            }
+
             await Product.findByIdAndDelete(id);
             res.json({ msg: 'Ürün silindi' });
         } catch (err) {
-            res.status(err.status || 500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.post('/waste', validateBody(schemas.wasteCreate), async (req, res) => {
-        let productId;
-        let quantity;
-        let reason;
+    router.post('/waste', validateBody(schemas.wasteCreate), async (req, res, next) => {
         try {
-            productId = requireObjectId(req.body.productId, 'ürün kimliği');
-            quantity = requirePositiveInteger(req.body.quantity, 'Zayi adedi');
-            reason = optionalString(req.body.reason, 'Sebep') || 'Bilinmiyor';
+            const productId = requireObjectId(req.body.productId, 'ürün kimliği');
+            const quantity = requirePositiveInteger(req.body.quantity, 'Zayi adedi');
+            const reason = optionalString(req.body.reason, 'Sebep') || 'Bilinmiyor';
 
             const applyWaste = async (txSession) => {
                 const findOptions = txSession ? { session: txSession } : {};
-                const product = await Product.findById(productId, null, findOptions);
+                const saveOptions = txSession ? { session: txSession } : {};
+                let updatedProduct;
 
-                if (!product) {
-                    const notFoundError = new Error('Ürün bulunamadı');
-                    notFoundError.status = 404;
-                    throw notFoundError;
+                if (typeof Product.findOneAndUpdate === 'function') {
+                    updatedProduct = await Product.findOneAndUpdate(
+                        { _id: productId, stock: { $gte: quantity } },
+                        { $inc: { stock: -quantity } },
+                        { ...findOptions, new: true }
+                    );
+                    if (!updatedProduct) {
+                        const existingProduct = await Product.findById(productId, null, findOptions);
+                        if (!existingProduct) {
+                            throw createHttpError(404, 'Ürün bulunamadı');
+                        }
+                        throw createHttpError(400, 'Stok yetersiz');
+                    }
+                } else {
+                    const product = await Product.findById(productId, null, findOptions);
+                    if (!product) {
+                        throw createHttpError(404, 'Ürün bulunamadı');
+                    }
+                    if (product.stock < quantity) {
+                        throw createHttpError(400, 'Stok yetersiz');
+                    }
+                    product.stock -= quantity;
+                    updatedProduct = await product.save(saveOptions);
                 }
-                if (product.stock < quantity) {
-                    const stockError = new Error('Stok yetersiz');
-                    stockError.status = 400;
-                    throw stockError;
+
+                try {
+                    const cost = (updatedProduct.unitPrice || 0) * quantity;
+                    const newExpense = await new Expense({
+                        title: `Zayi: ${updatedProduct.name} (${reason})`,
+                        amount: cost,
+                        category: 'Zayi/Fire',
+                        date: new Date()
+                    }).save(saveOptions);
+
+                    return { updatedProduct, newExpense };
+                } catch (err) {
+                    if (!txSession) {
+                        await Product.findByIdAndUpdate(productId, { $inc: { stock: quantity } }).catch(() => {});
+                    }
+                    throw err;
                 }
-
-                product.stock -= quantity;
-                const updatedProduct = await product.save(txSession ? { session: txSession } : {});
-
-                const cost = (product.unitPrice || 0) * quantity;
-                const newExpense = await new Expense({
-                    title: `Zayi: ${product.name} (${reason})`,
-                    amount: cost,
-                    category: 'Zayi/Fire',
-                    date: Date.now()
-                }).save(txSession ? { session: txSession } : {});
-
-                return { updatedProduct, newExpense };
             };
 
             const result = await withOptionalTransaction(Product, applyWaste);
             res.json({ message: 'Zayi işlendi', product: result.updatedProduct, expense: result.newExpense });
         } catch (err) {
-            res.status(err.status || 500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 

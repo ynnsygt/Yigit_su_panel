@@ -50,6 +50,21 @@ test('withOptionalTransaction retries without a session on standalone MongoDB', 
   assert.equal(model.sessionsEnded, 1);
 });
 
+test('withOptionalTransaction retries without a session when standalone rejects retryable writes', async () => {
+  const model = createModel(async () => {
+    throw new Error('This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.');
+  });
+
+  const result = await withOptionalTransaction(model, async (session) => {
+    assert.equal(session, null);
+    return 'fallback-result';
+  });
+
+  assert.equal(result, 'fallback-result');
+  assert.equal(model.sessionsStarted, 1);
+  assert.equal(model.sessionsEnded, 1);
+});
+
 test('withOptionalTransaction rethrows unrelated errors and closes the session', async () => {
   const model = createModel(async () => {
     throw new Error('duplicate key');

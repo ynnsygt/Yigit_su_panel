@@ -4,6 +4,7 @@ const {
     requireObjectId,
     requireString,
     optionalString,
+    optionalDate,
     requireNonNegativeNumber,
     requirePositiveInteger,
     toFiniteNumber
@@ -12,6 +13,7 @@ const { withOptionalTransaction } = require('../utils/transaction');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { parseLocalDate, getLocalDateString } = require('../utils/dateHelpers');
 const { requirePaymentMethod } = require('../utils/paymentMethods');
+const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
 const ALLOWED_STATUSES = ['Hazırlanıyor', 'Teslim Edildi'];
@@ -45,10 +47,43 @@ const validateOrderItems = (rawItems) => {
     });
 };
 
-module.exports = ({ Order, Product }) => {
+const buildQtyMap = (items) => (Array.isArray(items) ? items : []).reduce((acc, item) => {
+    const productId = item?.productId ? String(item.productId) : null;
+    const quantity = toFiniteNumber(item?.quantity);
+    if (!productId || quantity === null || quantity <= 0) return acc;
+    acc[productId] = (acc[productId] || 0) + quantity;
+    return acc;
+}, {});
+
+const ensureCustomerExists = async (Customer, customerId, txSession) => {
+    if (!Customer) return null;
+    const customer = await Customer.findById(customerId, null, txSession ? { session: txSession } : {});
+    if (!customer) {
+        throw createHttpError(400, 'Müşteri bulunamadı');
+    }
+    return customer;
+};
+
+const decrementStock = async (Product, productId, quantity, txSession) => {
+    const findOptions = txSession ? { session: txSession } : {};
+    if (typeof Product.findOneAndUpdate === 'function') {
+        return Product.findOneAndUpdate(
+            { _id: productId, stock: { $gte: quantity } },
+            { $inc: { stock: -quantity } },
+            { ...findOptions, new: true }
+        );
+    }
+    const product = await Product.findById(productId, null, findOptions);
+    if (!product || toFiniteNumber(product.stock) === null || Number(product.stock) < quantity) {
+        return null;
+    }
+    return Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }, findOptions);
+};
+
+module.exports = ({ Order, Product, Customer }) => {
     const router = express.Router();
 
-    router.get('/', async (req, res) => {
+    router.get('/', async (req, res, next) => {
         try {
             const query = {};
             const startDate = req.query.startDate;
@@ -82,21 +117,21 @@ module.exports = ({ Order, Product }) => {
             const orders = await Order.find(query).sort({ date: -1 });
             res.json(orders);
         } catch (err) {
-            res.status(err.status || 500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.get('/last/:customerId', async (req, res) => {
+    router.get('/last/:customerId', async (req, res, next) => {
         try {
             const customerId = requireObjectId(req.params.customerId, 'müşteri kimliği');
             const last = await Order.findOne({ customerId }).sort({ date: -1 });
             res.json(last);
         } catch (err) {
-            res.status(err.status || 500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.post('/', validateBody(schemas.orderCreate), async (req, res) => {
+    router.post('/', validateBody(schemas.orderCreate), async (req, res, next) => {
         try {
             const customerName = requireString(req.body.customerName, 'Müşteri adı');
             const customerId = requireObjectId(req.body.customerId, 'müşteri kimliği');
@@ -104,6 +139,7 @@ module.exports = ({ Order, Product }) => {
             const paymentMethod = req.body.paymentMethod === undefined || req.body.paymentMethod === '-'
                 ? '-'
                 : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
+            const orderDate = req.body.date !== undefined ? optionalDate(req.body.date, 'tarih') : undefined;
 
             let totalAmount = items.reduce((sum, item) => sum + item.total, 0);
             if (items.length === 0) {
@@ -114,6 +150,8 @@ module.exports = ({ Order, Product }) => {
             const applyCreate = async (txSession) => {
                 const findOptions = txSession ? { session: txSession } : {};
                 const saveOptions = txSession ? { session: txSession } : {};
+
+                await ensureCustomerExists(Customer, customerId, txSession);
 
                 const qtyMap = new Map();
                 for (const item of items) {
@@ -141,11 +179,11 @@ module.exports = ({ Order, Product }) => {
                 const decremented = [];
                 try {
                     for (const [productId, requiredQty] of qtyMap.entries()) {
-                        await Product.findByIdAndUpdate(
-                            productId,
-                            { $inc: { stock: -requiredQty } },
-                            findOptions
-                        );
+                        const updatedProduct = await decrementStock(Product, productId, requiredQty, txSession);
+                        if (!updatedProduct) {
+                            const productName = productCache[productId]?.name || productId;
+                            throw createHttpError(400, `${productName} için stok yetersiz`);
+                        }
                         decremented.push({ productId, requiredQty });
                     }
 
@@ -155,7 +193,7 @@ module.exports = ({ Order, Product }) => {
                         items: finalItems,
                         totalAmount,
                         paymentMethod,
-                        date: Date.now()
+                        date: orderDate || new Date()
                     }).save(saveOptions);
                 } catch (err) {
                     if (!txSession) {
@@ -170,11 +208,11 @@ module.exports = ({ Order, Product }) => {
             const createdOrder = await withOptionalTransaction(Order, applyCreate);
             res.json(createdOrder);
         } catch (err) {
-            res.status(err.status || 400).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.put('/:id', validateBody(schemas.orderUpdate), async (req, res) => {
+    router.put('/:id', validateBody(schemas.orderUpdate), async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
 
@@ -186,6 +224,7 @@ module.exports = ({ Order, Product }) => {
                     ? '-'
                     : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
             }
+            if (req.body.date !== undefined) bodyUpdate.date = optionalDate(req.body.date, 'tarih');
             if (req.body.note !== undefined) bodyUpdate.note = optionalString(req.body.note, 'Not');
 
             const providedItems = req.body.items === undefined ? undefined : validateOrderItems(req.body.items);
@@ -201,6 +240,14 @@ module.exports = ({ Order, Product }) => {
                 const existingOrder = await Order.findById(id, null, findOptions);
                 if (!existingOrder) {
                     throw createHttpError(404, 'Sipariş bulunamadı');
+                }
+
+                if (bodyUpdate.customerId !== undefined) {
+                    await ensureCustomerExists(Customer, bodyUpdate.customerId, txSession);
+                    const currentCustomerId = existingOrder.customerId ? String(existingOrder.customerId) : '';
+                    if (existingOrder.status === 'Teslim Edildi' && bodyUpdate.customerId !== currentCustomerId) {
+                        throw createHttpError(400, 'Teslim edilmiş siparişin müşterisi değiştirilemez');
+                    }
                 }
 
                 const oldItems = Array.isArray(existingOrder.items) ? existingOrder.items : [];
@@ -227,13 +274,6 @@ module.exports = ({ Order, Product }) => {
                     }));
                 }
 
-                const buildQtyMap = (items) => items.reduce((acc, item) => {
-                    const productId = item?.productId;
-                    if (!productId || !toFiniteNumber(item.quantity)) return acc;
-                    acc[productId] = (acc[productId] || 0) + Number(item.quantity);
-                    return acc;
-                }, {});
-
                 const oldQtyMap = buildQtyMap(oldItems);
                 const newQtyMap = buildQtyMap(newItems);
                 const allProductIds = new Set([
@@ -241,49 +281,67 @@ module.exports = ({ Order, Product }) => {
                     ...Object.keys(newQtyMap)
                 ]);
 
-                for (const productId of allProductIds) {
-                    const delta = (newQtyMap[productId] || 0) - (oldQtyMap[productId] || 0);
-                    if (delta <= 0) continue;
-                    const product = await Product.findById(productId, null, findOptions);
-                    if (!product) {
-                        throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
+                const stockChanges = [];
+                try {
+                    for (const productId of allProductIds) {
+                        const delta = (newQtyMap[productId] || 0) - (oldQtyMap[productId] || 0);
+                        if (delta === 0) continue;
+
+                        if (delta > 0) {
+                            const product = await Product.findById(productId, null, findOptions);
+                            if (!product) {
+                                throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
+                            }
+                            if (product.stock < delta) {
+                                throw createHttpError(400, `${product.name} için stok yetersiz. Mevcut: ${product.stock}, İstenen: ${delta}`);
+                            }
+                            const updatedProduct = await decrementStock(Product, productId, delta, txSession);
+                            if (!updatedProduct) {
+                                throw createHttpError(400, `${product.name} için stok yetersiz`);
+                            }
+                            stockChanges.push({ productId, delta });
+                            continue;
+                        }
+
+                        await Product.findByIdAndUpdate(
+                            productId,
+                            { $inc: { stock: -delta } },
+                            findOptions
+                        );
+                        stockChanges.push({ productId, delta });
                     }
-                    if (product.stock < delta) {
-                        throw createHttpError(400, `${product.name} için stok yetersiz. Mevcut: ${product.stock}, İstenen: ${delta}`);
+
+                    const updatePayload = { ...bodyUpdate, items: newItems };
+                    if (providedItems !== undefined) {
+                        updatePayload.totalAmount = newItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+                    } else if (providedTotal !== undefined) {
+                        updatePayload.totalAmount = providedTotal;
                     }
-                }
+                    if (updatePayload.date === undefined) delete updatePayload.date;
 
-                for (const productId of allProductIds) {
-                    const delta = (newQtyMap[productId] || 0) - (oldQtyMap[productId] || 0);
-                    if (delta === 0) continue;
-                    await Product.findByIdAndUpdate(
-                        productId,
-                        { $inc: { stock: -delta } },
-                        findOptions
-                    );
+                    const updatedOrder = await Order.findByIdAndUpdate(id, updatePayload, updateOptions);
+                    if (!updatedOrder) {
+                        throw createHttpError(404, 'Sipariş bulunamadı');
+                    }
+                    return updatedOrder;
+                } catch (err) {
+                    if (!txSession) {
+                        for (const { productId, delta } of [...stockChanges].reverse()) {
+                            await Product.findByIdAndUpdate(productId, { $inc: { stock: delta } }).catch(() => {});
+                        }
+                    }
+                    throw err;
                 }
-
-                const updatePayload = { ...bodyUpdate, items: newItems };
-                if (providedItems !== undefined) {
-                    updatePayload.totalAmount = newItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
-                } else if (providedTotal !== undefined) {
-                    updatePayload.totalAmount = providedTotal;
-                }
-
-                return Order.findByIdAndUpdate(id, updatePayload, updateOptions);
             };
 
             const updatedOrder = await withOptionalTransaction(Order, applyUpdate);
-            if (!updatedOrder) {
-                return res.status(404).json({ error: 'Sipariş bulunamadı' });
-            }
             res.json(updatedOrder);
         } catch (err) {
-            res.status(err.status || 400).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.put('/:id/status', validateBody(schemas.orderStatusUpdate), async (req, res) => {
+    router.put('/:id/status', validateBody(schemas.orderStatusUpdate), async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
             const update = {};
@@ -304,42 +362,53 @@ module.exports = ({ Order, Product }) => {
             if (!updatedOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
             res.json(updatedOrder);
         } catch (err) {
-            res.status(err.status || 400).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.delete('/:id', async (req, res) => {
-        const applyDelete = async (session) => {
-            const findOptions = session ? { session } : {};
-            const updateOptions = session ? { session } : {};
-
-            const order = await Order.findById(req.params.id, null, findOptions);
-            if (!order) {
-                throw createHttpError(404, 'Sipariş bulunamadı');
-            }
-
-            if (order.status !== 'Teslim Edildi' && Array.isArray(order.items) && order.items.length > 0) {
-                for (const item of order.items) {
-                    if (!item.productId) continue;
-                    await Product.findByIdAndUpdate(
-                        item.productId,
-                        { $inc: { stock: +item.quantity } },
-                        updateOptions
-                    );
-                }
-            }
-
-            await Order.findByIdAndDelete(req.params.id, updateOptions);
-        };
-
+    router.delete('/:id', async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
-            req.params.id = id;
+
+            const applyDelete = async (session) => {
+                const findOptions = session ? { session } : {};
+                const updateOptions = session ? { session } : {};
+
+                const order = await Order.findById(id, null, findOptions);
+                if (!order) {
+                    throw createHttpError(404, 'Sipariş bulunamadı');
+                }
+
+                const items = Array.isArray(order.items) ? order.items : [];
+                const restored = [];
+                try {
+                    for (const item of items) {
+                        if (!item?.productId) continue;
+                        const quantity = toFiniteNumber(item.quantity);
+                        if (quantity === null || quantity <= 0) continue;
+                        await Product.findByIdAndUpdate(
+                            item.productId,
+                            { $inc: { stock: quantity } },
+                            updateOptions
+                        );
+                        restored.push({ productId: item.productId, quantity });
+                    }
+
+                    await Order.findByIdAndDelete(id, updateOptions);
+                } catch (err) {
+                    if (!session) {
+                        for (const { productId, quantity } of [...restored].reverse()) {
+                            await Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }).catch(() => {});
+                        }
+                    }
+                    throw err;
+                }
+            };
 
             await withOptionalTransaction(Order, applyDelete);
             res.json({ msg: 'Silindi' });
         } catch (err) {
-            res.status(err.status || 500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 

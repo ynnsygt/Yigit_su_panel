@@ -39,7 +39,6 @@ const BulkSales = () => {
   const [unitPrice, setUnitPrice] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('Nakit');
   const [notes, setNotes] = useState('');
-  const [deliveredInputs, setDeliveredInputs] = useState({});
   const [newDeliveryInputs, setNewDeliveryInputs] = useState({});
 
   const getItemDeliveryLogs = (bulkSale, itemIndex) => {
@@ -211,9 +210,9 @@ const BulkSales = () => {
         showToastMessage('Toplu satış zaten iptal edilmiş', 'success');
       } else if (undeliveredValue > 0) {
         const itemsText = (undeliveredItems || []).map(i => `${i.remaining}x ${i.name}`).join(', ');
-        showToastMessage(`Toplu satış silindi. Teslim edilmeyen mal (${itemsText}) için ${undeliveredValue} ₺ gider kaydedildi.`, 'success');
+        showToastMessage(`Toplu satış iptal edildi. Teslim edilmeyen mal (${itemsText}, ${undeliveredValue} ₺) için gelir/gider kaydı oluşturulmadı.`, 'success');
       } else {
-        showToastMessage('Toplu satış silindi (Tüm ürünler teslim edilmişti)', 'success');
+        showToastMessage('Toplu satış iptal edildi.', 'success');
       }
       fetchData(page);
     } catch (err) {
@@ -224,27 +223,39 @@ const BulkSales = () => {
     }
   };
 
-  const handleDeliverProduct = async (itemIndex, newQty) => {
+  const handleDeliverProduct = async (itemIndex, targetDelivered) => {
     if (isSubmitting) return;
+    const item = selectedBulkSale?.items?.[itemIndex];
+    if (!item) return;
+    const currentDelivered = item.delivered || 0;
+    const quantity = item.quantity || 0;
+    if (!Number.isInteger(targetDelivered) || targetDelivered < 0 || targetDelivered > quantity) {
+      showToastMessage(`Teslim miktarı 0 ile ${quantity} arasında olmalıdır!`, 'error');
+      return;
+    }
+    if (targetDelivered === currentDelivered) {
+      showToastMessage('Teslim miktarında değişiklik yok.', 'error');
+      return;
+    }
     setIsSubmitting(true);
     try {
-      const item = selectedBulkSale.items[itemIndex];
-      const currentDelivered = deliveredInputs[itemIndex] || item.delivered || 0;
-      const totalDelivered = currentDelivered + parseInt(newQty);
       const response = await axios.patch(`${API_URL}/api/bulk-sales/${selectedBulkSale._id}/deliver`, {
         itemIndex,
-        deliveredQuantity: totalDelivered
+        deliveredQuantity: targetDelivered
       });
       const updatedBulkSale = response.data?.bulkSale;
-      showToastMessage(`${newQty} adet teslim edildi`, 'success');
+      if (targetDelivered > currentDelivered) {
+        showToastMessage(`${targetDelivered - currentDelivered} adet teslim edildi`, 'success');
+      } else {
+        showToastMessage(`Teslim miktarı düzeltildi: ${currentDelivered} → ${targetDelivered}`, 'success');
+      }
       setSelectedBulkSale(prev => {
         if (updatedBulkSale) return updatedBulkSale;
         if (!prev) return prev;
-        const updatedItems = prev.items.map((it, idx) => idx === itemIndex ? { ...it, delivered: totalDelivered } : it);
+        const updatedItems = prev.items.map((it, idx) => idx === itemIndex ? { ...it, delivered: targetDelivered } : it);
         return { ...prev, items: updatedItems };
       });
-      setDeliveredInputs(prev => ({ ...prev, [itemIndex]: totalDelivered }));
-      setNewDeliveryInputs(prev => ({ ...prev, [itemIndex]: 0 }));
+      setNewDeliveryInputs(prev => ({ ...prev, [itemIndex]: targetDelivered }));
       fetchData(page);
     } catch (err) {
       console.error(err);
@@ -272,8 +283,8 @@ const BulkSales = () => {
     : { remainingQty: 0, remainingValue: 0 };
 
   const deleteMessage = bulkSaleToDelete
-    ? `Bu toplu satış kaydı silinecek. Kalan miktar: ${deleteSummary.remainingQty} adet. Geri ödenecek tutar: ${deleteSummary.remainingValue.toLocaleString('tr-TR')} ₺. Emin misiniz?`
-    : 'Bu toplu satış kaydı silinecek. Emin misiniz?';
+    ? `Bu toplu satış kaydı iptal edilecek. Teslim edilmeyen miktar: ${deleteSummary.remainingQty} adet (${deleteSummary.remainingValue.toLocaleString('tr-TR')} ₺). Gelir/gider kaydı oluşturulmaz. Emin misiniz?`
+    : 'Bu toplu satış kaydı iptal edilecek. Emin misiniz?';
 
   return (
     <div className="p-8 ml-64 min-h-screen">
@@ -323,9 +334,9 @@ const BulkSales = () => {
                         <td className="px-4 py-3 text-gray-200">{bs.paymentMethod || '-'}</td>
                         <td className="px-4 py-3 text-center">
                           <div className="flex items-center justify-center gap-2">
-                            <button onClick={() => { setSelectedBulkSale(bs); setDeliveredInputs(items.reduce((acc, it, idx) => ({ ...acc, [idx]: it.delivered || 0 }), {})); setNewDeliveryInputs({}); setShowDetailModal(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-xl text-xs font-bold flex flex-col items-center min-w-[130px] shadow-md"><div className="flex items-center gap-1"><Eye size={14}/> Detay</div></button>
+                            <button onClick={() => { setSelectedBulkSale(bs); setNewDeliveryInputs(items.reduce((acc, it, idx) => ({ ...acc, [idx]: it.delivered || 0 }), {})); setShowDetailModal(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-xl text-xs font-bold flex flex-col items-center min-w-[130px] shadow-md"><div className="flex items-center gap-1"><Eye size={14}/> Detay</div></button>
                             {!isCancelled && (
-                              <button onClick={() => requestDelete(bs._id)} className="bg-red-600 hover:bg-red-700 text-white px-4 py-3 rounded-xl text-xs font-bold flex flex-col items-center min-w-[130px] shadow-md"><div className="flex items-center gap-1"><Trash2 size={14}/> Sil</div></button>
+                              <button onClick={() => requestDelete(bs._id)} className="bg-red-600 hover:bg-red-700 text-white px-4 py-3 rounded-xl text-xs font-bold flex flex-col items-center min-w-[130px] shadow-md"><div className="flex items-center gap-1"><Trash2 size={14}/> İptal Et</div></button>
                             )}
                           </div>
                         </td>
@@ -416,9 +427,12 @@ const BulkSales = () => {
             </div>
             <div className="p-6 overflow-y-auto flex-1">
               {(selectedBulkSale.items || []).map((item, idx) => {
-                const deliveredQty = deliveredInputs[idx] ?? item.delivered ?? 0;
+                const deliveredQty = item.delivered ?? 0;
                 const remainingQty = (item.quantity || 0) - deliveredQty;
-                const newQty = newDeliveryInputs[idx] || 0;
+                const targetDelivered = newDeliveryInputs[idx] === '' || newDeliveryInputs[idx] === undefined
+                  ? deliveredQty
+                  : Number(newDeliveryInputs[idx]);
+                const enteredTarget = Number.isFinite(targetDelivered) ? targetDelivered : deliveredQty;
                 const isCancelled = selectedBulkSale.isCancelled || selectedBulkSale.status === 'İptal';
                 const itemLogs = getItemDeliveryLogs(selectedBulkSale, idx);
                 return (
@@ -436,13 +450,14 @@ const BulkSales = () => {
                       </div>
                     </div>
                     <div className="bg-white rounded-2xl p-4 mb-3 border-2 border-gray-300 shadow-sm">
-                      <p className="text-xs font-semibold text-gray-500 mb-3 uppercase tracking-wide">Teslim edilecek miktar</p>
+                      <p className="text-xs font-semibold text-gray-500 mb-1 uppercase tracking-wide">Teslim edilen toplam miktar (düzeltme)</p>
+                      <p className="text-xs text-gray-500 mb-3">Mevcut teslim: {deliveredQty} adet. Yeni toplam miktarı girerek artırabilir veya azaltabilirsiniz.</p>
                       {isCancelled ? (
                         <p className="text-sm font-bold text-red-600">Bu satış iptal edilmiştir, teslimat yapılamaz.</p>
                       ) : (
                         <div className="flex items-center gap-3">
-                          <input type="number" value={newQty || ''} onChange={(e) => setNewDeliveryInputs(prev => ({ ...prev, [idx]: parseInt(e.target.value || 0) }))} max={remainingQty} min="0" className="flex-1 bg-gray-50 border-2 border-gray-300 text-gray-900 px-4 py-3 rounded-xl text-base font-bold focus:border-blue-500 focus:bg-white focus:outline-none transition-all" placeholder="0" />
-                          <button onClick={() => { const newDelivery = newDeliveryInputs[idx] || 0; if (newDelivery === 0) { showToastMessage('Lütfen teslim edilecek miktarı girin!', 'error'); return; } if (newDelivery > remainingQty) { showToastMessage('Kalan miktardan fazla teslim edemezsiniz!', 'error'); return; } handleDeliverProduct(idx, newDelivery); }} disabled={isSubmitting} className="bg-green-600 hover:bg-green-700 disabled:opacity-50 border-2 border-green-600 text-white px-6 py-3 rounded-xl font-bold hover:shadow-lg transition-all text-sm">{isSubmitting ? 'Kaydediliyor...' : 'Teslim et'}</button>
+                          <input type="number" value={newDeliveryInputs[idx] ?? deliveredQty} onChange={(e) => setNewDeliveryInputs(prev => ({ ...prev, [idx]: e.target.value === '' ? '' : parseInt(e.target.value, 10) }))} max={item.quantity || 0} min="0" className="flex-1 bg-gray-50 border-2 border-gray-300 text-gray-900 px-4 py-3 rounded-xl text-base font-bold focus:border-blue-500 focus:bg-white focus:outline-none transition-all" placeholder="0" />
+                          <button onClick={() => { if (enteredTarget < 0 || enteredTarget > (item.quantity || 0)) { showToastMessage(`Teslim miktarı 0 ile ${item.quantity || 0} arasında olmalıdır!`, 'error'); return; } if (enteredTarget === deliveredQty) { showToastMessage('Teslim miktarında değişiklik yok.', 'error'); return; } handleDeliverProduct(idx, enteredTarget); }} disabled={isSubmitting} className="bg-green-600 hover:bg-green-700 disabled:opacity-50 border-2 border-green-600 text-white px-6 py-3 rounded-xl font-bold hover:shadow-lg transition-all text-sm">{isSubmitting ? 'Kaydediliyor...' : (enteredTarget < deliveredQty ? 'Teslimi Düzelt' : 'Teslim et')}</button>
                         </div>
                       )}
                     </div>

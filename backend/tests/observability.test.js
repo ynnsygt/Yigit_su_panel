@@ -55,6 +55,7 @@ test('request context uses custom logger instances', async () => {
     const logger = createLogger({ logDir: dir, fileEnabled: true, consoleEnabled: false });
     logger.info('test_mesaj', { requestId: 'x' });
     logger.audit('POST /x', { statusCode: 201 });
+    await logger.flush();
     const appContent = fs.readFileSync(path.join(dir, 'app.log'), 'utf8');
     const auditContent = fs.readFileSync(path.join(dir, 'audit.log'), 'utf8');
     assert.match(appContent, /test_mesaj/);

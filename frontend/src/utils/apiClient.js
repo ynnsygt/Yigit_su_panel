@@ -15,6 +15,10 @@ export const attachIdempotencyInterceptors = (
   { maxRetries = 1, retryDelayMs = 300 } = {}
 ) => {
   instance.interceptors.request.use((config) => {
+    const apiKey = import.meta.env?.VITE_API_KEY;
+    if (apiKey && !config.headers['X-API-Key']) {
+      config.headers['X-API-Key'] = apiKey;
+    }
     const method = (config.method || 'get').toLowerCase();
     if (MUTATING_METHODS.has(method) && !config.headers['Idempotency-Key']) {
       config.headers['Idempotency-Key'] = generateIdempotencyKey();

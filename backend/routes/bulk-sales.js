@@ -10,14 +10,16 @@ const {
     requirePositiveInteger
 } = require('../utils/validation');
 const { withOptionalTransaction } = require('../utils/transaction');
+const { withKeyedMutex } = require('../utils/keyedMutex');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { requirePaymentMethod } = require('../utils/paymentMethods');
+const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
-module.exports = ({ BulkSale, Product, Expense }) => {
+module.exports = ({ BulkSale, Product, Expense, Customer }) => {
   const router = express.Router();
 
-  router.get('/', async (req, res) => {
+  router.get('/', async (req, res, next) => {
     try {
       const pagination = getPagination(req.query);
       if (pagination) {
@@ -34,22 +36,22 @@ module.exports = ({ BulkSale, Product, Expense }) => {
       const bulkSales = await BulkSale.find().sort({ isCancelled: 1, createdAt: -1 });
       res.json(bulkSales);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      respondWithError(err, res, next);
     }
   });
 
-  router.get('/:id', async (req, res) => {
+  router.get('/:id', async (req, res, next) => {
     try {
       const id = requireObjectId(req.params.id, 'toplu satış kimliği');
       const bulkSale = await BulkSale.findById(id);
       if (!bulkSale) return res.status(404).json({ error: 'Toplu satış bulunamadı' });
       res.json(bulkSale);
     } catch (err) {
-      res.status(err.status || 500).json({ error: err.message });
+      respondWithError(err, res, next);
     }
   });
 
-  router.post('/', validateBody(schemas.bulkSaleCreate), async (req, res) => {
+  router.post('/', validateBody(schemas.bulkSaleCreate), async (req, res, next) => {
     try {
       const rawCustomer = req.body.customer;
       if (!rawCustomer || typeof rawCustomer !== 'object') {
@@ -58,6 +60,13 @@ module.exports = ({ BulkSale, Product, Expense }) => {
       const customerId = requireObjectId(rawCustomer._id, 'müşteri kimliği');
       const customerName = requireString(rawCustomer.name, 'Müşteri adı');
       const contact = rawCustomer.contact === undefined ? '' : optionalString(rawCustomer.contact, 'İletişim');
+
+      if (Customer) {
+        const customer = await Customer.findById(customerId);
+        if (!customer) {
+          throw createHttpError(400, 'Müşteri bulunamadı');
+        }
+      }
 
       if (!Array.isArray(req.body.items) || req.body.items.length === 0) {
         throw createHttpError(400, 'En az bir ürün satırı gerekli');
@@ -113,17 +122,17 @@ module.exports = ({ BulkSale, Product, Expense }) => {
 
       res.json({ msg: 'Toplu satış oluşturuldu', bulkSale });
     } catch (err) {
-      res.status(err.status || 500).json({ error: err.message });
+      respondWithError(err, res, next);
     }
   });
 
-  router.patch('/:id/deliver', validateBody(schemas.bulkSaleDeliver), async (req, res) => {
+  router.patch('/:id/deliver', validateBody(schemas.bulkSaleDeliver), async (req, res, next) => {
     try {
       const id = requireObjectId(req.params.id, 'toplu satış kimliği');
       const itemIndex = requireNonNegativeInteger(req.body.itemIndex, 'Ürün satırı');
       const deliveredQuantity = requireNonNegativeInteger(req.body.deliveredQuantity, 'Teslim miktarı');
 
-      const applyDeliver = async (txSession) => {
+      const updatedBulkSale = await withKeyedMutex(`bulk-sale:${id}`, () => withOptionalTransaction(BulkSale, async (txSession) => {
         const findOptions = txSession ? { session: txSession } : {};
         const saveOptions = txSession ? { session: txSession } : {};
 
@@ -132,11 +141,12 @@ module.exports = ({ BulkSale, Product, Expense }) => {
         if (bulkSale.status === 'İptal' || bulkSale.isCancelled) {
           throw createHttpError(400, 'İptal edilen satışa teslimat yapılamaz');
         }
-        if (itemIndex >= bulkSale.items.length) {
+        const saleItems = Array.isArray(bulkSale.items) ? bulkSale.items : [];
+        if (itemIndex >= saleItems.length) {
           throw createHttpError(400, 'Geçersiz ürün satırı');
         }
 
-        const item = bulkSale.items[itemIndex];
+        const item = saleItems[itemIndex];
         if (deliveredQuantity > (item.quantity || 0)) {
           throw createHttpError(400, 'Teslim miktarı sipariş miktarını aşamaz');
         }
@@ -146,9 +156,9 @@ module.exports = ({ BulkSale, Product, Expense }) => {
         let stockAdjusted = false;
         let deliveryUnitCost = Number(item.unitCost);
         if (!Number.isFinite(deliveryUnitCost)) deliveryUnitCost = 0;
+        const productId = item.product?._id || item.productId;
 
         if (delta !== 0) {
-          const productId = item.product?._id || item.productId;
           if (!productId) throw createHttpError(400, 'Ürün bilgisi bulunamadı');
           const product = await Product.findById(productId, null, findOptions);
           if (!product) throw createHttpError(400, 'Ürün bulunamadı');
@@ -156,15 +166,22 @@ module.exports = ({ BulkSale, Product, Expense }) => {
             deliveryUnitCost = Number(product.unitPrice) || 0;
           }
 
-          if (delta > 0) {
-            if (product.stock < delta) {
+          if (delta > 0 && typeof Product.findOneAndUpdate === 'function') {
+            const updatedProduct = await Product.findOneAndUpdate(
+              { _id: productId, stock: { $gte: delta } },
+              { $inc: { stock: -delta } },
+              { ...findOptions, new: true }
+            );
+            if (!updatedProduct) {
+              throw createHttpError(400, 'Stok yetersiz');
+            }
+          } else {
+            if (delta > 0 && product.stock < delta) {
               throw createHttpError(400, 'Stok yetersiz');
             }
             product.stock -= delta;
-          } else {
-            product.stock += Math.abs(delta);
+            await product.save(saveOptions);
           }
-          await product.save(saveOptions);
           stockAdjusted = true;
         }
 
@@ -172,7 +189,7 @@ module.exports = ({ BulkSale, Product, Expense }) => {
           if (!Array.isArray(bulkSale.deliveries)) bulkSale.deliveries = [];
           bulkSale.deliveries.push({
             itemIndex,
-            productId: item.product?._id || item.productId,
+            productId,
             productName: item.product?.name || item.name || 'Ürün',
             quantity: delta,
             unitPrice: item.unitPrice || 0,
@@ -183,8 +200,8 @@ module.exports = ({ BulkSale, Product, Expense }) => {
 
         item.delivered = deliveredQuantity;
 
-        const allDelivered = bulkSale.items.every(row => (row.delivered || 0) >= (row.quantity || 0));
-        const someDelivered = bulkSale.items.some(row => (row.delivered || 0) > 0);
+        const allDelivered = saleItems.every(row => (row.delivered || 0) >= (row.quantity || 0));
+        const someDelivered = saleItems.some(row => (row.delivered || 0) > 0);
 
         if (allDelivered) {
           bulkSale.status = 'Tamamlandı';
@@ -194,35 +211,39 @@ module.exports = ({ BulkSale, Product, Expense }) => {
           bulkSale.status = 'Bekleme';
         }
 
-        bulkSale.updatedAt = Date.now();
+        bulkSale.updatedAt = new Date();
 
         try {
           await bulkSale.save(saveOptions);
         } catch (err) {
-          if (!txSession && stockAdjusted) {
-            const rollbackProductId = item.product?._id || item.productId;
-            if (rollbackProductId) {
-              await Product.findByIdAndUpdate(rollbackProductId, { $inc: { stock: delta } }).catch(() => {});
+          if (!txSession && stockAdjusted && productId) {
+            if (typeof Product.findByIdAndUpdate === 'function') {
+              await Product.findByIdAndUpdate(productId, { $inc: { stock: delta } }).catch(() => {});
+            } else {
+              await Product.findById(productId).then(async (rollbackProduct) => {
+                if (!rollbackProduct) return;
+                rollbackProduct.stock += delta;
+                await rollbackProduct.save();
+              }).catch(() => {});
             }
           }
           throw err;
         }
 
         return bulkSale;
-      };
+      }));
 
-      const updatedBulkSale = await withOptionalTransaction(BulkSale, applyDeliver);
       res.json({ msg: 'Teslim güncellendi', bulkSale: updatedBulkSale });
     } catch (err) {
-      res.status(err.status || 500).json({ error: err.message });
+      respondWithError(err, res, next);
     }
   });
 
-  router.delete('/:id', async (req, res) => {
+  router.delete('/:id', async (req, res, next) => {
     try {
       const id = requireObjectId(req.params.id, 'toplu satış kimliği');
 
-      const applyCancel = async (txSession) => {
+      const result = await withKeyedMutex(`bulk-sale:${id}`, () => withOptionalTransaction(BulkSale, async (txSession) => {
         const findOptions = txSession ? { session: txSession } : {};
         const saveOptions = txSession ? { session: txSession } : {};
 
@@ -241,7 +262,7 @@ module.exports = ({ BulkSale, Product, Expense }) => {
         let undeliveredValue = 0;
         const undeliveredItems = [];
 
-        bulkSale.items.forEach(item => {
+        (bulkSale.items || []).forEach(item => {
           const delivered = item.delivered || 0;
           const quantity = item.quantity || 0;
           const remaining = quantity - delivered;
@@ -259,39 +280,18 @@ module.exports = ({ BulkSale, Product, Expense }) => {
           }
         });
 
-        let createdExpense = null;
-        try {
-          if (undeliveredValue > 0) {
-            const customerName = bulkSale.customer?.name || 'Bilinmeyen Müşteri';
-            const expenseDescription = `Toplu Satış İptali (${customerName}) - Teslim Edilmeyen: ${undeliveredItems.map(i => `${i.remaining}x ${i.name}`).join(', ')}`;
-
-            createdExpense = await new Expense({
-              title: expenseDescription,
-              amount: undeliveredValue,
-              category: 'Zayi/Fire',
-              date: Date.now()
-            }).save(saveOptions);
-          }
-
-          const cancelledRemainingQty = undeliveredItems.reduce((sum, item) => sum + (item.remaining || 0), 0);
-          bulkSale.status = 'İptal';
-          bulkSale.isCancelled = true;
-          bulkSale.cancelledAt = new Date();
-          bulkSale.cancelledRemainingQty = cancelledRemainingQty;
-          bulkSale.cancelledRemainingValue = undeliveredValue;
-          bulkSale.updatedAt = Date.now();
-          await bulkSale.save(saveOptions);
-        } catch (err) {
-          if (!txSession && createdExpense) {
-            await Expense.findByIdAndDelete(createdExpense._id).catch(() => {});
-          }
-          throw err;
-        }
+        const cancelledRemainingQty = undeliveredItems.reduce((sum, item) => sum + (item.remaining || 0), 0);
+        bulkSale.status = 'İptal';
+        bulkSale.isCancelled = true;
+        bulkSale.cancelledAt = new Date();
+        bulkSale.cancelledRemainingQty = cancelledRemainingQty;
+        bulkSale.cancelledRemainingValue = undeliveredValue;
+        bulkSale.updatedAt = new Date();
+        await bulkSale.save(saveOptions);
 
         return { alreadyCancelled: false, bulkSale, undeliveredValue, undeliveredItems };
-      };
+      }));
 
-      const result = await withOptionalTransaction(BulkSale, applyCancel);
       if (result.alreadyCancelled) {
         return res.json({
           msg: 'Toplu satış zaten iptal edilmiş',
@@ -302,13 +302,13 @@ module.exports = ({ BulkSale, Product, Expense }) => {
       }
 
       res.json({
-        msg: 'Toplu satış silindi',
+        msg: 'Toplu satış iptal edildi',
         alreadyCancelled: false,
         undeliveredValue: result.undeliveredValue,
         undeliveredItems: result.undeliveredItems
       });
     } catch (err) {
-      res.status(err.status || 500).json({ error: err.message || 'Toplu satış silinemedi' });
+      respondWithError(err, res, next);
     }
   });
 

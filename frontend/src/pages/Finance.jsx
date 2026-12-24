@@ -25,7 +25,7 @@ const EXPENSE_CATEGORIES = [
 ];
 
 const Finance = () => {
-    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate } = useServerClock();
+    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate, serverDate } = useServerClock();
     const { toast, show: showToastMessage, close: closeToast } = useToast();
     const {
         confirmation: deleteModal,
@@ -54,7 +54,7 @@ const Finance = () => {
     });
     const [categoryFilter, setCategoryFilter] = useState('all'); 
     const [showExpenseModal, setShowExpenseModal] = useState(false);
-    const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel' });
+    const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel', date: getLocalDateString() });
     const [editModal, setEditModal] = useState({ show: false, transaction: null });
     const [editData, setEditData] = useState({ title: '', amount: '', category: 'Genel', method: 'Nakit', description: '', date: '' });
 
@@ -62,9 +62,9 @@ const Finance = () => {
         setIsLoading(true);
         setLoadError('');
         try { 
-            let url = `${API_URL}/api/finance/stats?category=${category}`;
-            if (rangeStart && rangeEnd) { url += `&startDate=${rangeStart}&endDate=${rangeEnd}`; }
-            const res = await axios.get(url); 
+            const params = { category };
+            if (rangeStart && rangeEnd) { params.startDate = rangeStart; params.endDate = rangeEnd; }
+            const res = await axios.get(`${API_URL}/api/finance/stats`, { params }); 
             setStats(res.data); 
         } catch(err) { 
             console.error(err);
@@ -94,9 +94,11 @@ const Finance = () => {
         if(!title || !newExpense.amount || isNaN(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
         setIsSubmitting(true);
         try { 
-            await axios.post(`${API_URL}/api/expenses`, { ...newExpense, title }); 
+            const payload = { ...newExpense, title };
+            if (newExpense.date) payload.date = newExpense.date;
+            await axios.post(`${API_URL}/api/expenses`, payload); 
             setShowExpenseModal(false); 
-            setNewExpense({ title: '', amount: '', category: 'Genel' }); 
+            setNewExpense({ title: '', amount: '', category: 'Genel', date: serverDate || getLocalDateString() }); 
             fetchStats({ startDate, endDate, category: categoryFilter }); 
             showToastMessage("Gider ekleme başarılı", 'success'); 
         } catch(err) { 
@@ -116,7 +118,7 @@ const Finance = () => {
             category: t?.sourceType === 'expense' ? (t.category || 'Genel') : 'Genel',
             method: t?.sourceType === 'payment' ? (t.method || 'Nakit') : 'Nakit',
             description: t?.sourceType === 'manual-debt' ? (t.note || '') : '',
-            date: t?.sourceType === 'manual-debt' ? dateValue : ''
+            date: dateValue
         });
         setEditModal({ show: true, transaction: t });
     };
@@ -138,22 +140,27 @@ const Finance = () => {
             if (t.sourceType === 'expense') {
                 const title = editData.title.trim();
                 if (!title) { showToastMessage('Gider açıklaması zorunludur', 'error'); return; }
-                await axios.put(`${API_URL}/api/expenses/${t.sourceId}`, {
+                const payload = {
                     title,
                     amount,
                     category: editData.category
-                });
+                };
+                if (editData.date) payload.date = editData.date;
+                await axios.put(`${API_URL}/api/expenses/${t.sourceId}`, payload);
             } else if (t.sourceType === 'payment') {
-                await axios.put(`${API_URL}/api/payments/${t.sourceId}`, {
+                const payload = {
                     amount,
                     method: editData.method
-                });
+                };
+                if (editData.date) payload.date = editData.date;
+                await axios.put(`${API_URL}/api/payments/${t.sourceId}`, payload);
             } else if (t.sourceType === 'manual-debt') {
-                await axios.put(`${API_URL}/api/debts/manual/${t.sourceId}`, {
+                const payload = {
                     amount,
-                    description: editData.description,
-                    date: editData.date
-                });
+                    description: editData.description
+                };
+                if (editData.date) payload.date = editData.date;
+                await axios.put(`${API_URL}/api/debts/manual/${t.sourceId}`, payload);
             }
             closeEditModal();
             fetchStats({ startDate, endDate, category: categoryFilter });
@@ -258,7 +265,7 @@ const Finance = () => {
                 <div className="flex items-center gap-2">
                 <button onClick={handleExportFinanceToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 h-[42px] font-medium"><FileDown size={20}/> Excel İndir</button>
                     <div className="flex items-center gap-4 bg-gray-800 p-2 rounded-lg border border-gray-700">
-                        <div className="flex items-center gap-2"><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={startDate} onChange={(e)=>setStartDate(e.target.value)} /><span className="text-gray-400">-</span><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={endDate} onChange={(e)=>setEndDate(e.target.value)} /><div className="w-px h-8 bg-gray-600 mx-2"></div><select className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={categoryFilter} onChange={(e)=>setCategoryFilter(e.target.value)}><option value="all">Tüm Kategoriler</option><option value="Sipariş Gelirleri">Sipariş Gelirleri (+)</option><option value="Borç Tahsilatları">Borç Tahsilatları (+)</option><option value="Toplu Satış Geliri">Toplu Satış Geliri (+)</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat} (-)</option>)}</select><button onClick={handleFilter} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold ml-2">Filtrele</button></div>
+                        <div className="flex items-center gap-2"><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={startDate} onChange={(e)=>setStartDate(e.target.value)} /><span className="text-gray-400">-</span><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={endDate} onChange={(e)=>setEndDate(e.target.value)} /><div className="w-px h-8 bg-gray-600 mx-2"></div><select className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={categoryFilter} onChange={(e)=>setCategoryFilter(e.target.value)}><option value="all">Tüm Kategoriler</option><option value="Sipariş Gelirleri">Sipariş Gelirleri (+)</option><option value="Borç Tahsilatları">Borç Tahsilatları (+)</option><option value="Toplu Satış Geliri">Toplu Satış Geliri (+)</option><option value="Borçlar">Borçlar (+)</option><option value="Manuel Borç Ekleme">Manuel Borç Ekleme (+)</option><option value="Toplu Satış Borçları">Toplu Satış Borçları (+)</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat} (-)</option>)}</select><button onClick={handleFilter} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold ml-2">Filtrele</button></div>
                     </div>
                 </div>
             </div>
@@ -280,7 +287,7 @@ const Finance = () => {
 
             <div className="flex flex-col lg:flex-row gap-6 items-start">
                 <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 shadow-lg flex flex-col h-[calc(100vh-350px)] min-h-[500px] print:h-auto print:bg-white print:border-none print:shadow-none">
-                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>setShowExpenseModal(true)} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
+                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>{ setNewExpense({ title: '', amount: '', category: 'Genel', date: serverDate || getLocalDateString() }); setShowExpenseModal(true); }} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
                     {categoryFilter !== 'all' && (<div className="bg-blue-900/40 border-b border-blue-500/30 p-3 flex justify-between items-center px-6 print:bg-gray-100 print:text-black print:border-black"><span className="text-blue-200 text-sm font-medium flex items-center gap-2 print:text-black"><Filter size={14}/> Şu an filtreleniyor: <span className="font-bold text-white print:text-black">{categoryFilter}</span></span><span className="text-white font-bold text-lg print:text-black">Toplam: {stats.filteredTotal} ₺</span></div>)}
                     <div className="flex-1 overflow-y-auto p-4 space-y-3 pr-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-600 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent print:overflow-visible print:space-y-0">
                         {stats.transactions.length === 0 ? (<div className="text-center text-gray-500 mt-10 print:text-black">Bu kriterlere uygun işlem bulunamadı.</div>) : (stats.transactions.map((t, idx) => {
@@ -357,6 +364,7 @@ const Finance = () => {
                                     <option value="Genel">Genel</option>
                                     {EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
                                 </select>
+                                <label className="block text-xs text-gray-400">Gider Tarihi<input type="date" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.date} onChange={e => setEditData({ ...editData, date: e.target.value })} /></label>
                             </div>
                         )}
                         {editModal.transaction.sourceType === 'payment' && (
@@ -367,6 +375,7 @@ const Finance = () => {
                                     <option value="IBAN">IBAN</option>
                                     <option value="K.Kartı">K.Kartı</option>
                                 </select>
+                                <label className="block text-xs text-gray-400">Ödeme Tarihi<input type="date" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.date} onChange={e => setEditData({ ...editData, date: e.target.value })} /></label>
                             </div>
                         )}
                         {editModal.transaction.sourceType === 'manual-debt' && (
@@ -383,7 +392,7 @@ const Finance = () => {
                     </div>
                 </div>
             )}
-            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><input type="text" placeholder="Gider Açıklaması (Örn: Benzin)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/><input type="number" placeholder="Tutar (TL)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/><select className="w-full bg-gray-700 text-white p-3 rounded mb-6 outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
+            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><input type="text" placeholder="Gider Açıklaması (Örn: Benzin)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/><input type="number" placeholder="Tutar (TL)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/><select className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select><label className="block text-xs text-gray-400 mb-3">Gider Tarihi<input type="date" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.date} onChange={e=>setNewExpense({...newExpense, date:e.target.value})}/></label><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
         </div>
     );
 };

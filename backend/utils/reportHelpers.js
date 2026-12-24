@@ -1,4 +1,5 @@
-const { getLocalDayRange } = require('./dateHelpers');
+const { getLocalDayRange, isValidDateString } = require('./dateHelpers');
+const { createHttpError } = require('./validation');
 const {
     buildProductCostMap,
     resolveUnitCost
@@ -32,8 +33,19 @@ const buildBulkSaleDateFilter = (start, end) => ({
 });
 
 const getQueryDateRange = (startDate, endDate) => {
-    if (!startDate || !endDate) return null;
+    const hasStart = startDate !== undefined && startDate !== null && startDate !== '';
+    const hasEnd = endDate !== undefined && endDate !== null && endDate !== '';
+    if (!hasStart && !hasEnd) return null;
+    if (!hasStart || !hasEnd) {
+        throw createHttpError(400, 'Başlangıç ve bitiş tarihi birlikte gönderilmelidir');
+    }
+    if (!isValidDateString(startDate) || !isValidDateString(endDate)) {
+        throw createHttpError(400, 'Geçersiz tarih aralığı');
+    }
     const { start, end } = getLocalDayRange(startDate, endDate);
+    if (start > end) {
+        throw createHttpError(400, 'Başlangıç tarihi bitiş tarihinden sonra olamaz');
+    }
     return {
         start,
         end,
@@ -52,7 +64,7 @@ const getPeriodRange = (period, now = new Date()) => {
     if (period === 'daily') {
         startDate.setHours(0, 0, 0, 0);
     } else if (period === 'weekly') {
-        startDate.setDate(startDate.getDate() - 7);
+        startDate.setDate(startDate.getDate() - 6);
         startDate.setHours(0, 0, 0, 0);
     } else {
         startDate.setDate(1);

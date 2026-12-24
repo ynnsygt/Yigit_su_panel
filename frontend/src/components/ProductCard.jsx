@@ -5,15 +5,25 @@ const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste 
   const [addAmount, setAddAmount] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [editData, setEditData] = useState({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice });
+  const getProductEditData = () => ({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice });
+  const handleEditStart = () => { setEditData(getProductEditData()); setIsEditing(true); };
 
-  const handleStockUpdate = (e) => {
+  const handleStockUpdate = async (e) => {
     e.preventDefault();
-    if (!addAmount || addAmount <= 0) return;
-    const newStock = product.stock + parseInt(addAmount);
-    onUpdateProduct(product._id, { ...product, stock: newStock }, "Stok ekleme başarılı");
-    setAddAmount('');
+    const quantityToAdd = parseInt(addAmount, 10);
+    if (!addAmount || !Number.isFinite(quantityToAdd) || quantityToAdd <= 0) return;
+    const newStock = product.stock + quantityToAdd;
+    const success = await onUpdateProduct(product._id, { ...product, stock: newStock }, "Stok ekleme başarılı");
+    if (success) setAddAmount('');
   };
-  const handleEditSave = () => { onUpdateProduct(product._id, { ...product, ...editData }, "Ürün güncelleme başarılı"); setIsEditing(false); };
+  const handleEditSave = async () => {
+    const success = await onUpdateProduct(product._id, { ...product, ...editData }, "Ürün güncelleme başarılı");
+    if (success) setIsEditing(false);
+  };
+  const handleEditCancel = () => {
+    setIsEditing(false);
+    setEditData(getProductEditData());
+  };
 
   return (
     <div className="bg-gray-800 rounded-xl border border-gray-700 p-5 flex flex-col justify-between shadow-lg relative group h-full print:bg-white print:border-gray-300 print:shadow-none print:break-inside-avoid">
@@ -21,13 +31,13 @@ const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste 
         {!isEditing ? (
           <>
             <button onClick={() => onReportWaste(product)} className="p-1.5 bg-gray-700 hover:bg-orange-600 text-white rounded-md shadow-md" title="Zayi Bildir"><AlertOctagon size={16} /></button>
-            <button onClick={() => setIsEditing(true)} className="p-1.5 bg-gray-700 hover:bg-yellow-600 text-white rounded-md shadow-md"><Edit size={16} /></button>
+            <button onClick={handleEditStart} className="p-1.5 bg-gray-700 hover:bg-yellow-600 text-white rounded-md shadow-md"><Edit size={16} /></button>
             <button onClick={() => onDeleteProduct(product._id)} className="p-1.5 bg-gray-700 hover:bg-red-600 text-white rounded-md shadow-md"><Trash2 size={16} /></button>
           </>
         ) : (
           <>
             <button onClick={handleEditSave} className="p-1.5 bg-green-600 text-white rounded-md shadow-md"><Save size={16}/></button>
-            <button onClick={() => setIsEditing(false)} className="p-1.5 bg-gray-600 text-white rounded-md shadow-md"><X size={16}/></button>
+            <button onClick={handleEditCancel} className="p-1.5 bg-gray-600 text-white rounded-md shadow-md"><X size={16}/></button>
           </>
         )}
       </div>

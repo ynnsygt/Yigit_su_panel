@@ -39,6 +39,7 @@ const Debts = () => {
     const [selectedDebtor, setSelectedDebtor] = useState(null);
     const [payAmount, setPayAmount] = useState('');
     const [payMethod, setPayMethod] = useState('Nakit');
+    const [payDate, setPayDate] = useState(getLocalDateString());
     const [showDetailModal, setShowDetailModal] = useState(false);
     const [debtDetails, setDebtDetails] = useState([]);
     const [showManualDebtModal, setShowManualDebtModal] = useState(false);
@@ -47,38 +48,50 @@ const Debts = () => {
     const [showCustomerResults, setShowCustomerResults] = useState(false);
     const [filteredCustomerSearch, setFilteredCustomerSearch] = useState([]);
     const debouncedCustomerSearch = useDebouncedValue(customerSearch, 300);
+    const debouncedSearch = useDebouncedValue(search, 300);
 
-    const handleExportDebtorsToExcel = () => {
-      const debtRows = debtors.map((d, index) => ([
-        index + 1,
-        d.name || '-',
-        d.phone || '-',
-        formatCurrencyForExcel(d.totalDebt || 0)
-      ]));
+    const handleExportDebtorsToExcel = async () => {
+      try {
+        const res = await axios.get(`${API_URL}/api/debts`);
+        const allDebtors = Array.isArray(res.data) ? res.data : (res.data.data || []);
+        const allTotalReceivable = Array.isArray(res.data)
+          ? allDebtors.reduce((sum, item) => sum + (item.totalDebt || 0), 0)
+          : (res.data.totalReceivable ?? allDebtors.reduce((sum, item) => sum + (item.totalDebt || 0), 0));
+        const debtRows = allDebtors.map((d, index) => ([
+          index + 1,
+          d.name || '-',
+          d.phone || '-',
+          formatCurrencyForExcel(d.totalDebt || 0)
+        ]));
 
-      const summaryRows = [
-        ['Toplam Borçlu Müşteri', debtors.length],
-        ['Toplam Alacak', formatCurrencyForExcel(totalReceivable)],
-        ['Tarih Aralığı', 'Tüm Zamanlar']
-      ];
+        const summaryRows = [
+          ['Toplam Borçlu Müşteri', allDebtors.length],
+          ['Toplam Alacak', formatCurrencyForExcel(allTotalReceivable)],
+          ['Tarih Aralığı', 'Tüm Zamanlar']
+        ];
 
-            const sections = [
-                {
-                    title: 'BORÇLU MÜŞTERİLER',
-                    headers: ['Sıra', 'Müşteri Adı', 'Telefon', 'Kalan Borç'],
-                    rows: debtRows
-                },
-                addSummarySection(summaryRows)
-            ];
+        const sections = [
+            {
+                title: 'BORÇLU MÜŞTERİLER',
+                headers: ['Sıra', 'Müşteri Adı', 'Telefon', 'Kalan Borç'],
+                rows: debtRows
+            },
+            addSummarySection(summaryRows)
+        ];
 
-            exportSectionedExcelWithToast(sections, 'Borçlular', 'borcular', showToastMessage);
+        exportSectionedExcelWithToast(sections, 'Borçlular', 'borcular', showToastMessage);
+      } catch (err) {
+        showToastMessage(getApiErrorMessage(err, 'Borçlular dışa aktarılamadı'), 'error');
+      }
     };
 
-    const fetchDebts = useCallback(async (selectedPage = page) => { 
+    const fetchDebts = useCallback(async (selectedPage, searchTerm) => { 
         setIsLoading(true); 
         setLoadError('');
         try { 
-            const res = await axios.get(`${API_URL}/api/debts`, { params: { page: selectedPage, limit: 20 } });
+            const params = { page: selectedPage, limit: 20 };
+            if (searchTerm && searchTerm.trim()) params.search = searchTerm.trim();
+            const res = await axios.get(`${API_URL}/api/debts`, { params });
             const payload = res.data;
             const list = Array.isArray(payload) ? payload : (payload.data || []);
             const nextPagination = Array.isArray(payload) ? null : payload.pagination || null;
@@ -93,14 +106,14 @@ const Debts = () => {
             console.error(err); 
             setLoadError(getApiErrorMessage(err, 'Borçlar yüklenemedi'));
         } finally { setIsLoading(false); } 
-    }, [page]);
-    useEffect(() => { fetchDebts(page); }, [page, fetchDebts]);
+    }, []);
+    useEffect(() => { fetchDebts(page, debouncedSearch); }, [page, debouncedSearch, fetchDebts]);
 
     useEffect(() => {
         setManualDebtData((prev) => ({ ...prev, date: serverDate }));
     }, [serverDate]);
 
-    const openPayModal = (debtor) => { setSelectedDebtor(debtor); setPayAmount(''); setShowPayModal(true); };
+    const openPayModal = (debtor) => { setSelectedDebtor(debtor); setPayAmount(''); setPayMethod('Nakit'); setPayDate(serverDate || getLocalDateString()); setShowPayModal(true); };
     
     const handlePayment = async () => {
         if (isSubmitting) return;
@@ -109,9 +122,11 @@ const Debts = () => {
         if (!Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli bir tutar giriniz.", "error"); return; }
         setIsSubmitting(true);
         try { 
-            await axios.post(`${API_URL}/api/payments`, { customerId: selectedDebtor._id, amount, method: payMethod }); 
+            const payload = { customerId: selectedDebtor._id, amount, method: payMethod };
+            if (payDate) payload.date = payDate;
+            await axios.post(`${API_URL}/api/payments`, payload); 
             setShowPayModal(false); 
-            fetchDebts(); 
+            fetchDebts(page, debouncedSearch); 
             showToastMessage("Tahsilat girişi başarılı", 'success'); 
         } catch (err) { 
             showToastMessage(getApiErrorMessage(err, "Tahsilat girişi başarısız"), 'error'); 
@@ -179,7 +194,7 @@ const Debts = () => {
         try {
             await axios.delete(`${API_URL}/api/payments/${paymentId}`);
             setDebtDetails(debtDetails.filter(d => d._id !== paymentId));
-            fetchDebts();
+            fetchDebts(page, debouncedSearch);
             showToastMessage("Tahsilat kaydı başarıyla silindi", "success");
         } catch (err) {
             showToastMessage(getApiErrorMessage(err, "Tahsilat silme başarısız"), "error");
@@ -199,7 +214,7 @@ const Debts = () => {
             const response = await axios.delete(`${API_URL}/api/debts/${debtor._id}`);
             const writtenOffAmount = response.data?.writtenOffAmount ?? debtor.totalDebt;
             
-            fetchDebts();
+            fetchDebts(page, debouncedSearch);
             showToastMessage(`${debtor.name} müşterisinin borcu silindi ve ${writtenOffAmount} ₺ gider olarak eklendi`, "success");
         } catch (err) {
             showToastMessage(getApiErrorMessage(err, "Borç silme başarısız"), "error");
@@ -221,7 +236,8 @@ const Debts = () => {
             setShowManualDebtModal(false); 
             setManualDebtData({ customerId: '', customerName: '', phone: '', amount: '', date: serverDate, description: '' }); 
             setCustomerSearch(''); 
-            fetchDebts(); 
+            fetchDebts(1, debouncedSearch); 
+            setPage(1);
             showToastMessage("Geçmiş borç kaydı eklendi", "success");
         } catch (err) { 
             showToastMessage(getApiErrorMessage(err, "İşlem başarısız"), "error"); 
@@ -236,7 +252,7 @@ const Debts = () => {
         setShowCustomerResults(false);
     };
 
-    const filteredDebtors = debtors.filter(d => d.name.toLowerCase().includes(search.toLowerCase()));
+    const filteredDebtors = debtors;
     
     useEffect(() => {
         const searchCustomers = async () => {
@@ -245,7 +261,7 @@ const Debts = () => {
                 return;
             }
             try {
-                const res = await axios.get(`${API_URL}/api/customers?search=${debouncedCustomerSearch}`);
+                const res = await axios.get(`${API_URL}/api/customers`, { params: { search: debouncedCustomerSearch } });
                 const term = debouncedCustomerSearch.toLowerCase();
                 setFilteredCustomerSearch(
                     res.data.filter(c => (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term))
@@ -276,12 +292,12 @@ const Debts = () => {
             </div>
             {loadError && (
                 <div className="mb-6 no-print">
-                    <ErrorState message={loadError} onRetry={() => fetchDebts(page)} />
+                    <ErrorState message={loadError} onRetry={() => fetchDebts(page, debouncedSearch)} />
                 </div>
             )}
             <div className="mb-6 relative no-print">
                 <Search className="absolute left-3 top-3 text-gray-500" size={20}/>
-                <input type="text" className="w-full md:w-1/3 bg-gray-800 border border-gray-700 text-white p-3 pl-10 rounded-lg outline-none" placeholder="Borçlu müşteri ara..." value={search} onChange={(e) => setSearch(e.target.value)}/>
+                <input type="text" className="w-full md:w-1/3 bg-gray-800 border border-gray-700 text-white p-3 pl-10 rounded-lg outline-none" placeholder="Borçlu müşteri ara..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }}/>
             </div>
             <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-hidden print:bg-white print:border-none print:shadow-none">
                 <div className="max-h-[520px] overflow-auto print:max-h-none print:overflow-visible">
@@ -366,6 +382,7 @@ const Debts = () => {
                         <h3 className="text-xl font-bold mb-2 text-white">Tahsilat Girişi</h3>
                         <p className="text-gray-400 mb-6 text-sm">Müşteri: <span className="text-blue-400 font-bold">{selectedDebtor.name}</span></p>
                         <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödenen Tutar (TL)</label><input type="number" autoFocus className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded text-xl font-bold focus:border-green-500 outline-none" placeholder="0.00" value={payAmount} onChange={e => setPayAmount(e.target.value)}/></div>
+                        <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödeme Tarihi</label><input type="date" className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none focus:border-green-500" value={payDate} onChange={e => setPayDate(e.target.value)}/></div>
                         <div className="mb-6"><label className="block text-xs text-gray-500 mb-1">Ödeme Yöntemi</label><select className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none" value={payMethod} onChange={e => setPayMethod(e.target.value)}><option value="Nakit">💵 Nakit</option><option value="IBAN">🏦 IBAN / Havale</option><option value="K.Kartı">💳 Kredi Kartı</option></select></div>
                         <div className="flex gap-3"><button onClick={handlePayment} disabled={isSubmitting} className="flex-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-lg font-bold">{isSubmitting ? 'Kaydediliyor...' : 'ONAYLA'}</button><button onClick={() => setShowPayModal(false)} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg">İptal</button></div>
                     </div>

@@ -50,7 +50,8 @@ const orderCreate = z.object({
     customerId: objectId('müşteri kimliği'),
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
-    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional()
+    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
+    date: dateString('tarih').optional()
 }).passthrough();
 
 const orderUpdate = z.object({
@@ -59,6 +60,7 @@ const orderUpdate = z.object({
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
+    date: dateString('tarih').optional(),
     note: optionalString('Not')
 }).passthrough();
 
@@ -99,12 +101,14 @@ const paymentCreate = z.object({
     customerId: objectId('müşteri kimliği'),
     amount: positiveNumber('Tahsilat tutarı'),
     method: paymentMethod().optional(),
-    orderId: z.union([objectId('sipariş kimliği'), z.literal(''), z.null()]).optional()
+    orderId: z.union([objectId('sipariş kimliği'), z.literal(''), z.null()]).optional(),
+    date: dateString('tarih').optional()
 }).passthrough();
 
 const paymentUpdate = z.object({
     amount: positiveNumber('Tahsilat tutarı').optional(),
-    method: paymentMethod().optional()
+    method: paymentMethod().optional(),
+    date: dateString('tarih').optional()
 }).passthrough();
 
 const customerCreate = z.object({
@@ -146,13 +150,15 @@ const wasteCreate = z.object({
 const expenseCreate = z.object({
     title: requiredString('Gider açıklaması'),
     amount: positiveNumber('Gider tutarı'),
-    category: optionalString('Kategori')
+    category: optionalString('Kategori'),
+    date: dateString('tarih').optional()
 }).passthrough();
 
 const expenseUpdate = z.object({
     title: requiredString('Gider açıklaması').optional(),
     amount: positiveNumber('Gider tutarı').optional(),
-    category: optionalString('Kategori')
+    category: optionalString('Kategori'),
+    date: dateString('tarih').optional()
 }).passthrough();
 
 const manualDebtCreate = z.object({

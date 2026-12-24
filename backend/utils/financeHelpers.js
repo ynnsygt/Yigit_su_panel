@@ -101,12 +101,11 @@ const calculateFinanceStats = ({
 
     deliveredOrders.forEach((order) => {
         const items = Array.isArray(order.items) ? order.items : [];
+        orderRevenue += toNumber(order.totalAmount);
 
         items.forEach((item) => {
             const quantity = toNumber(item.quantity);
-            const price = toNumber(item.price);
             const unitCost = resolveUnitCost(item, productCostMap);
-            orderRevenue += quantity * price;
             orderCost += quantity * unitCost;
             orderQuantity += quantity;
         });

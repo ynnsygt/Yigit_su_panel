@@ -12,7 +12,7 @@ import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
+import { getLocalDateString, getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
 import { getBulkSaleDeliveryEvents, filterBulkSaleEventsByRange } from '../utils/bulkSaleHelpers';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -26,6 +26,7 @@ const Orders = () => {
     setStartDate,
     endDate,
     setEndDate,
+    serverDate,
     serverTimezoneOffsetMinutes
   } = useServerClock();
   const { toast, show: showToastMessage, close: closeToast } = useToast();
@@ -52,6 +53,7 @@ const Orders = () => {
 
   const [cart, setCart] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(''); 
+  const [orderDate, setOrderDate] = useState('');
   const [customerSearch, setCustomerSearch] = useState(''); 
   const [showCustomerResults, setShowCustomerResults] = useState(false);
   const [filteredCustomerSearch, setFilteredCustomerSearch] = useState([]);
@@ -212,7 +214,7 @@ const Orders = () => {
         return;
       }
       try {
-        const res = await axios.get(`${API_URL}/api/customers?search=${debouncedCustomerSearch}`);
+        const res = await axios.get(`${API_URL}/api/customers`, { params: { search: debouncedCustomerSearch } });
         const term = debouncedCustomerSearch.toLowerCase();
         setFilteredCustomerSearch(
           res.data.filter(c => (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term))
@@ -254,7 +256,7 @@ const Orders = () => {
   const removeFromCart = (index) => { const newCart = [...cart]; newCart.splice(index, 1); setCart(newCart); };
   const calculateTotal = () => cart.reduce((acc, item) => acc + item.total, 0);
 
-  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setHighlightedIndex(-1); };
+  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setHighlightedIndex(-1); };
 
   const handleSaveOrder = async () => {
     if (isSubmitting) return;
@@ -263,6 +265,7 @@ const Orders = () => {
     const customerDetails = customers.find(c => c._id === selectedCustomer);
     if (!customerDetails) { showToastMessage("Müşteri bulunamadı.", "error"); return; }
     const orderPayload = { customerName: customerDetails.name, customerId: customerDetails._id, items: cart, totalAmount: calculateTotal() };
+    if (orderDate) orderPayload.date = orderDate;
     setIsSubmitting(true);
     try {
       if (editingOrderId) {
@@ -285,6 +288,7 @@ const Orders = () => {
 
   const handleEditOrder = (order) => {
       setSelectedCustomer(order.customerId); setCustomerSearch(order.customerName);
+      setOrderDate(order.date ? getLocalDateString(new Date(order.date)) : '');
       const loadedCart = order.items.map(item => ({ ...item, total: item.price * item.quantity }));
       setCart(loadedCart); setEditingOrderId(order._id); setShowModal(true);
   };
@@ -360,7 +364,7 @@ const Orders = () => {
             <span className="text-gray-400">-</span>
             <input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600" value={endDate} onChange={(e)=>setEndDate(e.target.value)} />
           </div>
-          <button onClick={() => setShowModal(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg flex items-center gap-2 shadow-lg font-bold"><Plus size={24} /> Sipariş Gir</button>
+          <button onClick={() => { setOrderDate(serverDate || getLocalDateString()); setShowModal(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg flex items-center gap-2 shadow-lg font-bold"><Plus size={24} /> Sipariş Gir</button>
         </div>
       </div>
 
@@ -417,7 +421,7 @@ const Orders = () => {
                         <td className="p-4 font-bold print:text-black print:p-2">{order.customerName}</td>
                         <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{order.items.length > 0 ? order.items.map((item, i) => <div key={i}>{item.quantity}x {item.productName}</div>) : <span className="italic text-gray-500">{order.note || 'Manuel Borç'}</span>}</td>
                             <td className={`p-4 font-bold ${getPaymentColor(order.paymentMethod)} print:text-black print:p-2`}>
-                              {order.isBulkSale ? 'Toplu Satış' : `${order.totalAmount} ₺`}
+                              {order.totalAmount} ₺
                             </td>
                         <td className={`p-4 ${getPaymentColor(order.paymentMethod)} print:text-black print:p-2`}>{order.paymentMethod}</td>
                         <td className="p-4 text-gray-500 text-sm print:text-black print:p-2">{new Date(order.date).toLocaleDateString()} {new Date(order.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</td>
@@ -452,6 +456,10 @@ const Orders = () => {
                                 {filteredCustomerSearch.length === 0 && <div className="p-3 text-gray-400 text-sm">Bulunamadı.</div>}
                             </div>
                         )}
+                    </div>
+                    <div>
+                        <label className="text-sm text-gray-400 mb-1 block">Sipariş Tarihi (Opsiyonel)</label>
+                        <input type="date" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
                     </div>
                     {lastOrderSuggestion && (
                         <div className="bg-purple-900/40 border border-purple-500/50 p-4 rounded-lg animate-fade-in-down">

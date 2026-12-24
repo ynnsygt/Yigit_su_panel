@@ -87,8 +87,9 @@ const parseBackupFile = (filePath) => {
     return { payload, verification: verifyBackupDocument(payload) };
 };
 
-const restoreBackupData = async ({ payload, models, replace = false, dryRun = false }) => {
+const restoreBackupData = async ({ payload, models, replace = false, dryRun = false, session = null }) => {
     const restored = {};
+    const writeOptions = session ? { session } : {};
 
     for (const [name, entry] of Object.entries(payload.collections)) {
         const model = models[name];
@@ -96,18 +97,18 @@ const restoreBackupData = async ({ payload, models, replace = false, dryRun = fa
         if (!model) continue;
         restored[name] = docs.length;
         if (dryRun || docs.length === 0) {
-            if (!dryRun && replace) await model.deleteMany({});
+            if (!dryRun && replace) await model.deleteMany({}, writeOptions);
             continue;
         }
 
         if (replace) {
-            await model.deleteMany({});
+            await model.deleteMany({}, writeOptions);
         }
 
         for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
             const chunk = docs.slice(i, i + CHUNK_SIZE);
             if (replace) {
-                await model.insertMany(chunk, { ordered: false });
+                await model.insertMany(chunk, { ordered: false, ...writeOptions });
             } else {
                 await model.bulkWrite(
                     chunk.map((doc) => ({
@@ -117,7 +118,7 @@ const restoreBackupData = async ({ payload, models, replace = false, dryRun = fa
                             upsert: true
                         }
                     })),
-                    { ordered: false }
+                    { ordered: false, ...writeOptions }
                 );
             }
         }

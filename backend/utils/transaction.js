@@ -1,6 +1,7 @@
 const isUnsupportedTransactionError = (err) => {
   const message = err?.message || '';
-  return message.includes('Transaction numbers are only allowed');
+  return message.includes('Transaction numbers are only allowed')
+    || message.includes('does not support retryable writes');
 };
 
 const runInTransaction = async (session, work) => {

@@ -1,12 +1,14 @@
 const express = require('express');
 const { calculateFinanceStats } = require('../utils/financeHelpers');
 const { calculatePaymentTotals } = require('../utils/paymentMethods');
+const { getLocalDateString } = require('../utils/dateHelpers');
 const {
     getQueryDateRange,
     getPeriodRange,
     summarizeProductSales
 } = require('../utils/reportHelpers');
 const { getPagination } = require('../utils/pagination');
+const { respondWithError } = require('../utils/routeErrors');
 
 module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
     const router = express.Router();
@@ -30,21 +32,14 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
         payments = [],
         bulkSales = [],
         bulkRange = null
-    } = {}) => {
-        const totals = calculatePaymentTotals({
-            orders,
-            payments,
-            bulkSales,
-            bulkRange
-        });
+    } = {}) => calculatePaymentTotals({
+        orders,
+        payments,
+        bulkSales,
+        bulkRange
+    });
 
-        return {
-            ...totals,
-            Tahsilat: payments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0)
-        };
-    };
-
-    router.get('/product-sales', async (req, res) => {
+    router.get('/product-sales', async (req, res, next) => {
         try {
             const { startDate, endDate } = req.query;
             if (!startDate || !endDate) {
@@ -80,6 +75,10 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             const response = {
                 startDate: range.start,
                 endDate: range.end,
+                dateRange: {
+                    startDate: getLocalDateString(range.start),
+                    endDate: getLocalDateString(range.end)
+                },
                 totalProducts,
                 sales,
                 pagination: pagination ? {
@@ -92,11 +91,11 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
 
             res.json(response);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.get('/summary', async (req, res) => {
+    router.get('/summary', async (req, res, next) => {
         try {
             const { period } = req.query;
             if (!period || !['daily', 'weekly', 'monthly'].includes(period)) {
@@ -130,6 +129,10 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
                 period,
                 startDate,
                 endDate,
+                dateRange: {
+                    startDate: getLocalDateString(startDate),
+                    endDate: getLocalDateString(endDate)
+                },
                 summary: {
                     totalRevenue: stats.totalSales,
                     grossSales: stats.grossSales,
@@ -165,11 +168,11 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
 
             res.json(response);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.get('/profit-loss', async (req, res) => {
+    router.get('/profit-loss', async (req, res, next) => {
         try {
             const { startDate, endDate } = req.query;
             if (!startDate || !endDate) {
@@ -242,7 +245,18 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             const grossMargin = totalIncome > 0 ? ((grossProfit / totalIncome) * 100).toFixed(2) : 0;
 
             const response = {
-                period: { startDate: range.start, endDate: range.end },
+                period: {
+                    startDate: range.start,
+                    endDate: range.end,
+                    dateRange: {
+                        startDate: getLocalDateString(range.start),
+                        endDate: getLocalDateString(range.end)
+                    }
+                },
+                dateRange: {
+                    startDate: getLocalDateString(range.start),
+                    endDate: getLocalDateString(range.end)
+                },
                 income: {
                     directSales: stats.directSales,
                     collections: stats.collections,
@@ -277,7 +291,7 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
 
             res.json(response);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 

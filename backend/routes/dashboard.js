@@ -6,12 +6,14 @@ const {
     getBulkSaleDeliveredValue
 } = require('../utils/financeHelpers');
 const { getLatestBulkSaleDeliveryDate } = require('../utils/bulkSaleHelpers');
-const { calculatePaymentTotals } = require('../utils/paymentMethods');
+const { calculatePaymentTotals, normalizePaymentMethod } = require('../utils/paymentMethods');
+const { filterDebtOrders } = require('../utils/debtHelpers');
 const {
     getQueryDateRange,
     summarizeDashboardProducts,
     summarizeDashboardCustomers
 } = require('../utils/reportHelpers');
+const { respondWithError } = require('../utils/routeErrors');
 
 module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
     const router = express.Router();
@@ -35,7 +37,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
         };
     });
 
-    router.get('/dashboard/analysis', async (req, res) => {
+    router.get('/dashboard/analysis', async (req, res, next) => {
         try {
             const { startDate, endDate } = req.query;
             if (!startDate || !endDate) return res.status(400).json({ error: 'Tarih aralığı gerekli' });
@@ -43,16 +45,17 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             const range = getQueryDateRange(startDate, endDate);
             const bulkRange = { start: range.start, end: range.end };
 
-            const [orders, payments, expenses, bulkSales, products, debtOrders, debtPayments, debtBulkSales] = await Promise.all([
+            const [orders, payments, expenses, bulkSales, products, rawDebtOrders, debtPayments, debtBulkSales] = await Promise.all([
                 Order.find({ status: 'Teslim Edildi', ...range.dateFilter }).lean(),
                 Payment.find({ ...range.dateFilter, writtenOff: { $ne: true } }).lean(),
                 Expense.find(range.dateFilter).lean(),
                 BulkSale.find().lean(),
                 Product ? Product.find().lean() : Promise.resolve([]),
-                Order.find({ status: 'Teslim Edildi', paymentMethod: 'Borç' }).lean(),
+                Order.find({ status: 'Teslim Edildi' }).lean(),
                 Payment.find({ writtenOff: { $ne: true } }).lean(),
                 BulkSale.find().lean()
             ]);
+            const debtOrders = filterDebtOrders(rawDebtOrders);
 
             const stats = calculateFinanceStats({
                 orders,
@@ -87,8 +90,9 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
 
             const paymentTotalsByMethod = {};
             payments.forEach((payment) => {
-                const method = payment.method || 'Bilinmiyor';
-                paymentTotalsByMethod[method] = (paymentTotalsByMethod[method] || 0) + (Number(payment.amount) || 0);
+                const method = normalizePaymentMethod(payment.method);
+                const key = method === 'Diğer' ? (payment.method || 'Bilinmiyor') : method;
+                paymentTotalsByMethod[key] = (paymentTotalsByMethod[key] || 0) + (Number(payment.amount) || 0);
             });
             const paymentStats = Object.entries(paymentTotalsByMethod)
                 .map(([_id, totalAmount]) => ({ _id, totalAmount }))
@@ -120,11 +124,11 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
 
             res.json(response);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 
-    router.get('/customer/history/:id', async (req, res) => {
+    router.get('/customer/history/:id', async (req, res, next) => {
         try {
             const customerId = req.params.id;
 
@@ -138,15 +142,18 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             if (!mongoose.isValidObjectId(customerId)) return res.json([]);
 
             const orders = await Order.find({ customerId, status: 'Teslim Edildi' }).lean();
-            const formattedOrders = orders.map(o => ({
-                type: o.items.length === 0 ? 'Manuel Borç' : 'Sipariş',
-                date: o.date,
-                description: o.items.length === 0 ? (o.note || 'Borç Girişi') : o.items.map(i => `${i.quantity}x ${i.productName}`).join(', '),
-                amount: o.totalAmount,
-                method: o.paymentMethod,
-                paymentMethod: o.paymentMethod,
-                isIncome: false
-            }));
+            const formattedOrders = orders.map(o => {
+                const items = Array.isArray(o.items) ? o.items : [];
+                return {
+                    type: items.length === 0 ? 'Manuel Borç' : 'Sipariş',
+                    date: o.date,
+                    description: items.length === 0 ? (o.note || 'Borç Girişi') : items.map(i => `${i.quantity}x ${i.productName}`).join(', '),
+                    amount: o.totalAmount,
+                    method: o.paymentMethod,
+                    paymentMethod: o.paymentMethod,
+                    isIncome: false
+                };
+            });
             const bulkSales = await BulkSale.find({ 'customer._id': customerId }).lean();
             const formattedBulkSales = formatBulkSalesHistory(
                 bulkSales.filter((bulkSale) => getBulkSaleDeliveredValue(bulkSale) > 0)
@@ -164,7 +171,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             const fullHistory = [...formattedOrders, ...formattedBulkSales, ...formattedPayments].sort((a, b) => new Date(b.date) - new Date(a.date));
             res.json(fullHistory);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            respondWithError(err, res, next);
         }
     });
 

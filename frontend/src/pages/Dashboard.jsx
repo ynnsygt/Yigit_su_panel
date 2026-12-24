@@ -26,7 +26,7 @@ const Dashboard = () => {
         try { 
       const rangeStart = dateRange.startDate;
       const rangeEnd = dateRange.endDate;
-      const res = await axios.get(`${API_URL}/api/dashboard/analysis?startDate=${rangeStart}&endDate=${rangeEnd}`); 
+      const res = await axios.get(`${API_URL}/api/dashboard/analysis`, { params: { startDate: rangeStart, endDate: rangeEnd } }); 
             setDashboardData(res.data); 
         } catch (err) { 
             console.error(err); 
@@ -281,7 +281,7 @@ const Dashboard = () => {
                                             <td className="p-3 text-gray-500 font-mono text-sm print:text-black print:border print:border-black">{i + 1}</td>
                                             <td className="p-3 font-medium print:text-black print:border print:border-black">{c.name}</td>
                                             <td className={`p-3 text-right font-bold print:text-black print:border print:border-black ${amountColor}`}>
-                                              {c.isBulkSaleOnly ? 'Toplu Satış' : `${c.totalAmount} ₺`}
+                                              {(c.totalAmount || 0).toLocaleString('tr-TR')} ₺
                                             </td>
                                             <td className="p-3 text-right no-print"><button onClick={() => handleCustomerDetail(c)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1 ml-auto"><Eye size={14}/> Detay</button></td>
                                         </tr>
@@ -315,7 +315,7 @@ const Dashboard = () => {
                                                 badgeBg = 'bg-orange-900/50 text-orange-300';
                                                 amountColor = 'text-orange-400';
                                                 rowBg = 'bg-orange-900/10';
-                                            } else if (item.paymentMethod === 'Kart') {
+                                            } else if (item.paymentMethod === 'Kart' || item.paymentMethod === 'K.Kartı') {
                                                 badgeBg = 'bg-purple-900/50 text-purple-300';
                                                 amountColor = 'text-purple-400';
                                             } else if (item.paymentMethod === 'IBAN') {
@@ -324,7 +324,6 @@ const Dashboard = () => {
                                             }
                                             
                                             const paymentType = item.type === 'Tahsilat' ? 'Tahsilat' : (item.paymentMethod || item.type || 'Bilinmiyor');
-                                            const isBulkSale = item.type === 'Toplu Satış';
                                             
                                             return (
                                                 <tr key={idx} className={`hover:bg-gray-750 print:hover:bg-transparent ${rowBg}`}>
@@ -339,7 +338,7 @@ const Dashboard = () => {
                                                     </td>
                                                     <td className="py-3 align-top"><span className={`px-2 py-1 rounded text-xs font-bold print:border print:border-black print:bg-transparent print:text-black ${badgeBg}`}>{paymentType}</span></td>
                                                     <td className={`py-3 align-top text-right font-bold text-lg print-text ${item.isIncome ? 'text-green-400' : amountColor}`}>
-                                                      {isBulkSale ? 'Toplu Satış' : `${item.isIncome ? '-' : ''}${item.amount} ₺`}
+                                                      {item.isIncome ? '-' : ''}{(item.amount || 0).toLocaleString('tr-TR')} ₺
                                                     </td>
                                                 </tr>
                                             );

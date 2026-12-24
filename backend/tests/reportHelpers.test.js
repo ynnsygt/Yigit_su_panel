@@ -15,12 +15,18 @@ test('query and period date ranges build matching Mongo filters', () => {
   assert.equal(range.end.getHours(), 23);
   assert.ok(range.dateFilter.date.$gte);
   assert.equal(range.bulkDateFilter.$or.length, 2);
-  assert.equal(getQueryDateRange(undefined, '2026-01-02'), null);
+  assert.equal(getQueryDateRange(undefined, undefined), null);
+  assert.throws(() => getQueryDateRange(undefined, '2026-01-02'), /birlikte/);
+  assert.throws(() => getQueryDateRange('2026-02-30', '2026-03-01'), /Geçersiz/);
+  assert.throws(() => getQueryDateRange('2026-02-01', '2026-01-01'), /sonra olamaz/);
 
   const now = new Date(2026, 0, 15, 12, 0, 0);
   const daily = getPeriodRange('daily', now);
   assert.equal(daily.startDate.getHours(), 0);
   assert.equal(daily.endDate.getHours(), 23);
+  const weekly = getPeriodRange('weekly', now);
+  assert.equal(weekly.startDate.getDate(), 9);
+  assert.equal(weekly.startDate.getHours(), 0);
   assert.equal(getPeriodRange('yearly', now), null);
 });
 

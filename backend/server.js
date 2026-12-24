@@ -13,13 +13,34 @@ const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
 const { idempotency, createMongoStore } = require('./middleware/idempotency');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandlers');
 const { requestContext } = require('./middleware/requestContext');
+const { apiKeyAuth } = require('./middleware/apiKeyAuth');
 const { logger } = require('./utils/logger');
 const IdempotencyKey = require('./models/IdempotencyKey');
 
 const app = express();
 app.use(requestContext());
 app.use(helmet());
-app.use(cors());
+
+const defaultCorsOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:4173',
+    'http://localhost:5000',
+    'http://127.0.0.1:5000'
+];
+const allowedCorsOrigins = (process.env.CORS_ORIGIN || defaultCorsOrigins.join(','))
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin || allowedCorsOrigins.includes('*') || allowedCorsOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+        return callback(null, false);
+    }
+}));
 
 const limiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -29,6 +50,7 @@ const limiter = rateLimit({
     message: { error: 'Çok fazla istek gönderildi, lütfen daha sonra tekrar deneyin.', code: 'RATE_LIMIT_EXCEEDED' }
 });
 app.use('/api/', limiter);
+app.use('/api', apiKeyAuth({ apiKey: process.env.API_KEY }));
 
 app.use(express.json({ limit: '1mb' }));
 app.use(idempotency({ store: createMongoStore({ model: IdempotencyKey }) }));
@@ -54,11 +76,6 @@ const logTimezoneInfo = () => {
     });
 };
 
-// --- VERİTABANI BAĞLANTISI ---
-mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db')
-  .then(() => logger.info('mongodb_connected', { message: 'MongoDB Bağlantısı Başarılı (Yiğit Ticaret)' }))
-  .catch(err => logger.error('mongodb_connection_error', { error: err.message }));
-
 mongoose.connection.on('disconnected', () => {
     logger.warn('mongodb_disconnected');
 });
@@ -67,9 +84,21 @@ mongoose.connection.on('reconnected', () => {
     logger.info('mongodb_reconnected');
 });
 
-logTimezoneInfo();
+const connectDatabase = async () => {
+    const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
+    for (;;) {
+        try {
+            await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+            logger.info('mongodb_connected', { message: 'MongoDB Bağlantısı Başarılı (Yiğit Ticaret)' });
+            return;
+        } catch (err) {
+            logger.error('mongodb_connection_error', { error: err.message });
+            console.error(`⚠️ MongoDB bağlantısı kurulamadı, 5 saniye sonra tekrar denenecek: ${err.message}`);
+            await new Promise((resolve) => setTimeout(resolve, 5000));
+        }
+    }
+};
 
-// --- MODELLER (Models klasöründen import) ---
 const Product = require('./models/Product');
 const Customer = require('./models/Customer');
 const Order = require('./models/Order');
@@ -77,13 +106,12 @@ const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
 const BulkSale = require('./models/BulkSale');
 
-// --- ROUTER KAYITLARI ---
-const productsRoutes = require('./routes/products')({ Product, Expense });
+const productsRoutes = require('./routes/products')({ Product, Expense, Order, BulkSale });
 const customersRoutes = require('./routes/customers')({ Customer, Order, Payment, BulkSale });
-const ordersRoutes = require('./routes/orders')({ Order, Product });
-const paymentsRoutes = require('./routes/payments')({ Payment, Order, BulkSale });
+const ordersRoutes = require('./routes/orders')({ Order, Product, Customer });
+const paymentsRoutes = require('./routes/payments')({ Payment, Order, BulkSale, Customer });
 const expensesRoutes = require('./routes/expenses')({ Expense });
-const bulkSalesRoutes = require('./routes/bulk-sales')({ BulkSale, Product, Expense });
+const bulkSalesRoutes = require('./routes/bulk-sales')({ BulkSale, Product, Expense, Customer });
 const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, BulkSale, Expense });
 const reportsRoutes = require('./routes/reports')({ Order, Product, Payment, Expense, BulkSale });
 const financeRoutes = require('./routes/finance')({ Order, Payment, Expense, Product, BulkSale });
@@ -122,7 +150,6 @@ app.get('/api/health', (req, res) => {
     });
 });
 
-// --- STATİK DOSYA SUNUMU (Üretim / Frontend Build) ---
 const frontendDist = path.join(__dirname, '../frontend/dist');
 if (fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist));
@@ -136,6 +163,8 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 let backupTimer = null;
+let server = null;
+let shuttingDown = false;
 
 const scheduleDailyBackup = (hour = 2, minute = 0) => {
     const msUntilRun = getMsUntilTime(hour, minute, 0);
@@ -155,13 +184,7 @@ const scheduleDailyBackup = (hour = 2, minute = 0) => {
     return backupTimer;
 };
 
-scheduleDailyBackup();
-
-const PORT = process.env.PORT || 5000;
-const server = app.listen(PORT, () => console.log(`🚀 Sunucu ${PORT} portunda çalışıyor...`));
-
-let shuttingDown = false;
-const shutdown = (signal) => {
+const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`🛑 ${signal} alındı, sunucu kapatılıyor...`);
@@ -177,17 +200,38 @@ const shutdown = (signal) => {
     }, 10000);
     forceExit.unref();
 
-    server.close(async () => {
-        try {
-            await mongoose.connection.close();
-        } catch (err) {
-            console.error('❌ MongoDB bağlantısı kapatılamadı:', err);
-        } finally {
-            clearTimeout(forceExit);
-            process.exit(0);
+    try {
+        if (server) {
+            await new Promise((resolve) => server.close(resolve));
         }
-    });
+        await mongoose.connection.close();
+        await logger.flush();
+    } catch (err) {
+        console.error('❌ Kapatma sırasında hata:', err);
+    } finally {
+        clearTimeout(forceExit);
+        process.exit(0);
+    }
 };
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+const startServer = async () => {
+    logTimezoneInfo();
+    await connectDatabase();
+    const isBackupWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+    if (isBackupWorker) scheduleDailyBackup();
+    const PORT = process.env.PORT || 5000;
+    server = app.listen(PORT, () => console.log(`🚀 Sunucu ${PORT} portunda çalışıyor...`));
+};
+
+if (require.main === module) {
+    startServer().catch((err) => {
+        logger.error('server_start_error', { error: err.message, stack: err.stack });
+        console.error('❌ Sunucu başlatılamadı:', err);
+        process.exit(1);
+    });
+}
+
+module.exports = { app, startServer, shutdown };

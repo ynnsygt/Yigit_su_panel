@@ -32,14 +32,22 @@ npm --prefix frontend install
 ```env
 MONGO_URI=mongodb://localhost:27017/su_takip_db
 PORT=5000
-# TZ=Europe/Istanbul
+TZ=Europe/Istanbul
+# Virgülle ayrılmış izinli origin listesi. Varsayılan: localhost 5173/4173/5000
+# CORS_ORIGIN=http://localhost:5173,http://localhost:4173
+# Opsiyonel API anahtarı. Tanımlanırsa /api istekleri (health hariç) anahtar ister.
+# API_KEY=uzun-rastgele-bir-anahtar
 ```
 
 `frontend/.env`:
 
 ```env
 VITE_API_URL=http://localhost:5000
+# Backend'de API_KEY tanımlıysa aynı değer:
+# VITE_API_KEY=uzun-rastgele-bir-anahtar
 ```
+
+Üretimde frontend aynı origin üzerinden `/api` reverse proxy kullanıyorsa `VITE_API_URL` boş bırakılabilir.
 
 ## Çalıştırma
 
@@ -63,7 +71,8 @@ Varsayılan adresler: frontend `http://localhost:5173`, backend `http://localhos
 ## Test ve Doğrulama
 
 ```powershell
-npm test
+npm --prefix backend test
+npm --prefix frontend test
 npm --prefix frontend run lint
 npm --prefix frontend run build
 ```
@@ -72,7 +81,7 @@ npm --prefix frontend run build
 
 ```text
 backend/
-  server.js              # Express API, zaman uçları, zamanlanmış yedekleme
+  server.js              # Express API, zaman uyarları, zamanlanmış yedekleme
   models/                # Mongoose modelleri
   routes/                # API route'ları
   utils/                 # Tarih, rapor, pagination ve transaction helper'ları
@@ -86,6 +95,7 @@ frontend/
   src/utils/             # Formatter, Excel, dashboard ve rapor helper'ları
   tests/                 # Frontend yardımcı testleri
 start-dev.js             # MongoDB kontrolü ve geliştirme başlatıcı
+ecosystem.config.js      # PM2 tek instance (fork) yapılandırması
 ```
 
 ## Veritabanı ve Yedekleme

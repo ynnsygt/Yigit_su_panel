@@ -8,6 +8,8 @@ const createLogger = ({
     fileEnabled = true,
     consoleEnabled = true
 } = {}) => {
+    let writeQueue = Promise.resolve();
+
     const write = (file, level, message, meta = {}) => {
         const entry = {
             timestamp: new Date().toISOString(),
@@ -23,12 +25,12 @@ const createLogger = ({
         }
 
         if (fileEnabled) {
-            try {
-                fs.mkdirSync(logDir, { recursive: true });
-                fs.appendFileSync(path.join(logDir, file), `${line}\n`);
-            } catch {
-                // Log yazımı uygulamayı engellememeli.
-            }
+            writeQueue = writeQueue
+                .then(async () => {
+                    await fs.promises.mkdir(logDir, { recursive: true });
+                    await fs.promises.appendFile(path.join(logDir, file), `${line}\n`);
+                })
+                .catch(() => {});
         }
     };
 
@@ -36,7 +38,8 @@ const createLogger = ({
         info: (message, meta) => write('app.log', 'info', message, meta),
         warn: (message, meta) => write('app.log', 'warn', message, meta),
         error: (message, meta) => write('app.log', 'error', message, meta),
-        audit: (action, meta = {}) => write('audit.log', 'audit', action, meta)
+        audit: (action, meta = {}) => write('audit.log', 'audit', action, meta),
+        flush: () => writeQueue
     };
 };
 

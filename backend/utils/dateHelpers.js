@@ -13,6 +13,12 @@ const parseLocalDate = (dateStr, endOfDay = false) => {
     return date;
 };
 
+const isValidDateString = (value) => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = parseLocalDate(value);
+    return Boolean(date) && !Number.isNaN(date.getTime()) && getLocalDateString(date) === value;
+};
+
 const getLocalDayRange = (startDate, endDate) => {
     const start = parseLocalDate(startDate, false);
     const end = parseLocalDate(endDate, true);
@@ -37,6 +43,7 @@ const getMsUntilTime = (hour, minute = 0, second = 0, date = new Date()) => {
 module.exports = {
     getLocalDateString,
     parseLocalDate,
+    isValidDateString,
     getLocalDayRange,
     getMsUntilNextMidnight,
     getMsUntilTime
