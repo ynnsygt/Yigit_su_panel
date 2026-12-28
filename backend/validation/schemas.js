@@ -44,9 +44,6 @@ const collectionPaymentMethod = (label = 'Ödeme yöntemi') => paymentMethod(lab
 const dateString = (label = 'tarih') => z.string({ error: `Geçersiz ${label}` })
     .regex(/^\d{4}-\d{2}-\d{2}$/, `Geçersiz ${label}`);
 
-const dateTimeString = (label = 'tarih') => z.string({ error: `Geçersiz ${label}` })
-    .regex(/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/, `Geçersiz ${label}`);
-
 const orderItem = z.object({
     productId: objectId('ürün kimliği'),
     productName: z.string().optional(),
@@ -59,8 +56,7 @@ const orderCreate = z.object({
     customerId: objectId('müşteri kimliği'),
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
-    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    date: dateTimeString('tarih').optional()
+    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional()
 }).passthrough();
 
 const orderUpdate = z.object({
@@ -69,7 +65,6 @@ const orderUpdate = z.object({
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    date: dateTimeString('tarih').optional(),
     note: optionalString('Not')
 }).passthrough();
 
@@ -132,7 +127,7 @@ const wasteCreate = z.object({
 }).passthrough();
 
 const expenseCreate = z.object({
-    title: requiredString('Gider açıklaması'),
+    title: optionalString('Gider notu'),
     amount: positiveNumber('Gider tutarı'),
     category: optionalString('Kategori'),
     date: dateString('tarih').optional()

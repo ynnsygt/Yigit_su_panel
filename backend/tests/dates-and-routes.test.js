@@ -87,6 +87,15 @@ test('expense routes validate date queries and persist create/update dates', asy
     assert.equal(saved[0].date.getMonth(), 0);
     assert.equal(saved[0].date.getDate(), 15);
 
+    const optionalNoteRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 125, category: 'Benzin' })
+    });
+    assert.equal(optionalNoteRes.status, 201);
+    assert.equal(saved[1].title, 'Benzin');
+    assert.equal(saved[1].category, 'Benzin');
+
     const updateRes = await fetch(`${baseUrl}/${validId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

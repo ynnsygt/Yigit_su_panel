@@ -4,7 +4,6 @@ const {
     requireObjectId,
     requireString,
     optionalString,
-    optionalDate,
     requireNonNegativeNumber,
     requirePositiveInteger,
     toFiniteNumber
@@ -82,6 +81,89 @@ const decrementStock = async (Product, productId, quantity, txSession) => {
     return Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }, findOptions);
 };
 
+const loadProductSnapshotMap = async (Product, items, findOptions = {}) => {
+    const cache = {};
+    for (const item of items || []) {
+        const productId = item?.productId ? String(item.productId) : null;
+        if (!productId || cache[productId]) continue;
+        const product = await Product.findById(productId, null, findOptions);
+        if (!product) {
+            throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
+        }
+        cache[productId] = {
+            name: product.name || '',
+            unitCost: toFiniteNumber(product.unitPrice) || 0,
+            stock: toFiniteNumber(product.stock)
+        };
+    }
+    return cache;
+};
+
+const applyProductSnapshots = (items, cache = {}) => (items || []).map((item) => {
+    const plain = item && typeof item.toObject === 'function' ? item.toObject() : item;
+    const productId = plain?.productId ? String(plain.productId) : null;
+    const info = productId ? cache[productId] : null;
+    return {
+        ...plain,
+        productName: plain?.productName || info?.name || '',
+        unitCost: info ? info.unitCost : (toFiniteNumber(plain?.unitCost) || 0)
+    };
+});
+
+const reverseStockChanges = async (Product, stockChanges, txSession) => {
+    if (txSession) return;
+    for (const { productId, delta } of [...stockChanges].reverse()) {
+        await Product.findByIdAndUpdate(productId, { $inc: { stock: delta } }).catch(() => {});
+    }
+};
+
+const applyStockDeltas = async (Product, oldItems, newItems, txSession, productCache = {}) => {
+    const oldQtyMap = buildQtyMap(oldItems);
+    const newQtyMap = buildQtyMap(newItems);
+    const allProductIds = new Set([
+        ...Object.keys(oldQtyMap),
+        ...Object.keys(newQtyMap)
+    ]);
+    const findOptions = txSession ? { session: txSession } : {};
+    const stockChanges = [];
+    try {
+        for (const productId of allProductIds) {
+            const delta = (newQtyMap[productId] || 0) - (oldQtyMap[productId] || 0);
+            if (delta === 0) continue;
+
+            if (delta > 0) {
+                let info = productCache[productId];
+                if (!info) {
+                    const product = await Product.findById(productId, null, findOptions);
+                    if (!product) {
+                        throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
+                    }
+                    info = {
+                        name: product.name || productId,
+                        stock: toFiniteNumber(product.stock)
+                    };
+                }
+                if (info.stock !== null && info.stock !== undefined && Number(info.stock) < delta) {
+                    throw createHttpError(400, `${info.name || productId} için stok yetersiz. Mevcut: ${info.stock}, İstenen: ${delta}`);
+                }
+                const updatedProduct = await decrementStock(Product, productId, delta, txSession);
+                if (!updatedProduct) {
+                    throw createHttpError(400, `${info.name || productId} için stok yetersiz`);
+                }
+                stockChanges.push({ productId, delta });
+                continue;
+            }
+
+            await Product.findByIdAndUpdate(productId, { $inc: { stock: -delta } }, findOptions);
+            stockChanges.push({ productId, delta });
+        }
+    } catch (err) {
+        await reverseStockChanges(Product, stockChanges, txSession);
+        throw err;
+    }
+    return stockChanges;
+};
+
 const loadCustomerDebtSnapshot = async ({ Order, Payment }, customerId, excludeOrderId, txSession) => {
     if (!customerId) return { otherDebt: 0, totalPaid: 0 };
     const findOptions = txSession ? { session: txSession } : {};
@@ -145,16 +227,6 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
         }
     });
 
-    router.get('/last/:customerId', async (req, res, next) => {
-        try {
-            const customerId = requireObjectId(req.params.customerId, 'müşteri kimliği');
-            const last = await Order.findOne({ customerId }).sort({ date: -1 });
-            res.json(last);
-        } catch (err) {
-            respondWithError(err, res, next);
-        }
-    });
-
     router.post('/', validateBody(schemas.orderCreate), async (req, res, next) => {
         try {
             const customerName = requireString(req.body.customerName, 'Müşteri adı');
@@ -163,7 +235,6 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
             const paymentMethod = req.body.paymentMethod === undefined || req.body.paymentMethod === '-'
                 ? '-'
                 : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
-            const orderDate = req.body.date !== undefined ? optionalDate(req.body.date, 'tarih') : undefined;
 
             let totalAmount = items.reduce((sum, item) => sum + item.total, 0);
             if (items.length === 0) {
@@ -177,56 +248,17 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
 
                 await ensureCustomerExists(Customer, customerId, txSession);
 
-                const qtyMap = new Map();
-                for (const item of items) {
-                    qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.quantity);
-                }
+                const productCache = await loadProductSnapshotMap(Product, items, findOptions);
+                const finalItems = applyProductSnapshots(items, productCache);
 
-                const productCache = {};
-                for (const [productId, requiredQty] of qtyMap.entries()) {
-                    const product = await Product.findById(productId, null, findOptions);
-                    if (!product) {
-                        throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
-                    }
-                    if (product.stock < requiredQty) {
-                        throw createHttpError(400, `${product.name} için stok yetersiz. Mevcut: ${product.stock}, İstenen: ${requiredQty}`);
-                    }
-                    productCache[productId] = product;
-                }
-
-                const finalItems = items.map((item) => ({
-                    ...item,
-                    productName: item.productName || productCache[item.productId]?.name || '',
-                    unitCost: toFiniteNumber(productCache[item.productId]?.unitPrice) || 0
-                }));
-
-                const decremented = [];
-                try {
-                    for (const [productId, requiredQty] of qtyMap.entries()) {
-                        const updatedProduct = await decrementStock(Product, productId, requiredQty, txSession);
-                        if (!updatedProduct) {
-                            const productName = productCache[productId]?.name || productId;
-                            throw createHttpError(400, `${productName} için stok yetersiz`);
-                        }
-                        decremented.push({ productId, requiredQty });
-                    }
-
-                    return await new Order({
-                        customerName,
-                        customerId,
-                        items: finalItems,
-                        totalAmount,
-                        paymentMethod,
-                        date: orderDate || new Date()
-                    }).save(saveOptions);
-                } catch (err) {
-                    if (!txSession) {
-                        for (const { productId, requiredQty } of decremented) {
-                            await Product.findByIdAndUpdate(productId, { $inc: { stock: requiredQty } }).catch(() => {});
-                        }
-                    }
-                    throw err;
-                }
+                return await new Order({
+                    customerName,
+                    customerId,
+                    items: finalItems,
+                    totalAmount,
+                    paymentMethod,
+                    date: new Date()
+                }).save(saveOptions);
             };
 
             const createdOrder = await withKeyedMutex(`customer:${customerId}`, () => withOptionalTransaction(Order, applyCreate));
@@ -251,7 +283,6 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     ? '-'
                     : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
             }
-            if (req.body.date !== undefined) bodyUpdate.date = optionalDate(req.body.date, 'tarih');
             if (req.body.note !== undefined) bodyUpdate.note = optionalString(req.body.note, 'Not');
 
             const providedItems = req.body.items === undefined ? undefined : validateOrderItems(req.body.items);
@@ -283,63 +314,17 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
 
                 const oldItems = Array.isArray(existingOrder.items) ? existingOrder.items : [];
                 let newItems = providedItems !== undefined ? providedItems : oldItems;
+                let productCache = {};
 
                 if (providedItems !== undefined) {
-                    const costCache = {};
-                    for (const item of newItems) {
-                        if (costCache[item.productId] === undefined) {
-                            const product = await Product.findById(item.productId, null, findOptions);
-                            if (!product) {
-                                throw createHttpError(400, `Ürün bulunamadı: ${item.productId}`);
-                            }
-                            costCache[item.productId] = {
-                                unitCost: toFiniteNumber(product.unitPrice) || 0,
-                                name: product.name || ''
-                            };
-                        }
-                    }
-                    newItems = newItems.map((item) => ({
-                        ...item,
-                        productName: item.productName || costCache[item.productId]?.name || '',
-                        unitCost: costCache[item.productId]?.unitCost || 0
-                    }));
+                    productCache = await loadProductSnapshotMap(Product, newItems, findOptions);
+                    newItems = applyProductSnapshots(newItems, productCache);
                 }
 
-                const oldQtyMap = buildQtyMap(oldItems);
-                const newQtyMap = buildQtyMap(newItems);
-                const allProductIds = new Set([
-                    ...Object.keys(oldQtyMap),
-                    ...Object.keys(newQtyMap)
-                ]);
-
-                const stockChanges = [];
+                let stockChanges = [];
                 try {
-                    for (const productId of allProductIds) {
-                        const delta = (newQtyMap[productId] || 0) - (oldQtyMap[productId] || 0);
-                        if (delta === 0) continue;
-
-                        if (delta > 0) {
-                            const product = await Product.findById(productId, null, findOptions);
-                            if (!product) {
-                                throw createHttpError(400, `Ürün bulunamadı: ${productId}`);
-                            }
-                            if (product.stock < delta) {
-                                throw createHttpError(400, `${product.name} için stok yetersiz. Mevcut: ${product.stock}, İstenen: ${delta}`);
-                            }
-                            const updatedProduct = await decrementStock(Product, productId, delta, txSession);
-                            if (!updatedProduct) {
-                                throw createHttpError(400, `${product.name} için stok yetersiz`);
-                            }
-                            stockChanges.push({ productId, delta });
-                            continue;
-                        }
-
-                        await Product.findByIdAndUpdate(
-                            productId,
-                            { $inc: { stock: -delta } },
-                            findOptions
-                        );
-                        stockChanges.push({ productId, delta });
+                    if (providedItems !== undefined && existingOrder.status === 'Teslim Edildi') {
+                        stockChanges = await applyStockDeltas(Product, oldItems, newItems, txSession, productCache);
                     }
 
                     const updatePayload = { ...bodyUpdate, items: newItems };
@@ -348,7 +333,6 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     } else if (providedTotal !== undefined) {
                         updatePayload.totalAmount = providedTotal;
                     }
-                    if (updatePayload.date === undefined) delete updatePayload.date;
 
                     if (existingOrder.status === 'Teslim Edildi' && Payment && existingOrder.customerId) {
                         const nextPaymentMethod = updatePayload.paymentMethod !== undefined
@@ -376,11 +360,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     }
                     return updatedOrder;
                 } catch (err) {
-                    if (!txSession) {
-                        for (const { productId, delta } of [...stockChanges].reverse()) {
-                            await Product.findByIdAndUpdate(productId, { $inc: { stock: delta } }).catch(() => {});
-                        }
-                    }
+                    await reverseStockChanges(Product, stockChanges, txSession);
                     throw err;
                 }
             };
@@ -429,9 +409,11 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     throw createHttpError(400, 'Teslim edilmiş sipariş için ödeme yöntemi seçilmelidir');
                 }
 
-                const wasDeliveredDebt = existing.status === 'Teslim Edildi'
+                const wasDelivered = existing.status === 'Teslim Edildi';
+                const willBeDelivered = nextStatus === 'Teslim Edildi';
+                const wasDeliveredDebt = wasDelivered
                     && normalizePaymentMethod(existing.paymentMethod) === 'Borç';
-                const willBeDeliveredDebt = nextStatus === 'Teslim Edildi'
+                const willBeDeliveredDebt = willBeDelivered
                     && normalizePaymentMethod(nextPaymentMethod) === 'Borç';
                 if (existing.customerId && (wasDeliveredDebt || willBeDeliveredDebt)) {
                     const debtSnapshot = await loadCustomerDebtSnapshot(
@@ -444,7 +426,27 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     ensureDebtAllowsChange(debtSnapshot, nextDebt);
                 }
 
-                return Order.findByIdAndUpdate(id, update, updateOptions);
+                const items = Array.isArray(existing.items) ? existing.items : [];
+                const updatePayload = { ...update };
+                let stockChanges = [];
+                try {
+                    if (!wasDelivered && willBeDelivered && items.length > 0) {
+                        const productCache = await loadProductSnapshotMap(Product, items, findOptions);
+                        updatePayload.items = applyProductSnapshots(items, productCache);
+                        stockChanges = await applyStockDeltas(Product, [], updatePayload.items, txSession, productCache);
+                    } else if (wasDelivered && !willBeDelivered && items.length > 0) {
+                        stockChanges = await applyStockDeltas(Product, items, [], txSession);
+                    }
+
+                    const updatedOrder = await Order.findByIdAndUpdate(id, updatePayload, updateOptions);
+                    if (!updatedOrder) {
+                        throw createHttpError(404, 'Sipariş bulunamadı');
+                    }
+                    return updatedOrder;
+                } catch (err) {
+                    await reverseStockChanges(Product, stockChanges, txSession);
+                    throw err;
+                }
             }));
             if (!updatedOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
             res.json(updatedOrder);
@@ -482,27 +484,15 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                 }
 
                 const items = Array.isArray(order.items) ? order.items : [];
-                const restored = [];
+                let stockChanges = [];
                 try {
-                    for (const item of items) {
-                        if (!item?.productId) continue;
-                        const quantity = toFiniteNumber(item.quantity);
-                        if (quantity === null || quantity <= 0) continue;
-                        await Product.findByIdAndUpdate(
-                            item.productId,
-                            { $inc: { stock: quantity } },
-                            updateOptions
-                        );
-                        restored.push({ productId: item.productId, quantity });
+                    if (order.status === 'Teslim Edildi' && items.length > 0) {
+                        stockChanges = await applyStockDeltas(Product, items, [], session);
                     }
 
                     await Order.findByIdAndDelete(id, updateOptions);
                 } catch (err) {
-                    if (!session) {
-                        for (const { productId, quantity } of [...restored].reverse()) {
-                            await Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }).catch(() => {});
-                        }
-                    }
+                    await reverseStockChanges(Product, stockChanges, session);
                     throw err;
                 }
             }));

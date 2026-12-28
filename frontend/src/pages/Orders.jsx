@@ -4,7 +4,7 @@ import axios from 'axios';
 import {
   Plus, Trash2, Edit, FileDown, Search, X, 
   ShoppingCart, Truck, CheckCircle, Clock, AlertCircle,
-  RotateCcw, ChevronRight, Tag, Banknote, Filter
+  Banknote, Filter
 } from 'lucide-react';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useLatestRequest } from '../hooks/useLatestRequest';
@@ -17,10 +17,6 @@ import { getLocalDateString } from '../utils/appHelpers';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
-
-const getTimePart = (date) => [date.getHours(), date.getMinutes(), date.getSeconds()]
-  .map((value) => String(value).padStart(2, '0'))
-  .join(':');
 
 const Orders = () => {
   const navigate = useNavigate();
@@ -51,7 +47,6 @@ const Orders = () => {
   const [editingOrderId, setEditingOrderId] = useState(null);
   const [editingIsDelivered, setEditingIsDelivered] = useState(false);
   const [editingPaymentMethod, setEditingPaymentMethod] = useState('-');
-  const [editingTimePart, setEditingTimePart] = useState('');
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersLimit] = useState(50);
   const [ordersHasMore, setOrdersHasMore] = useState(true);
@@ -62,16 +57,13 @@ const Orders = () => {
   const [customerSearch, setCustomerSearch] = useState(''); 
   const [showCustomerResults, setShowCustomerResults] = useState(false);
   const [filteredCustomerSearch, setFilteredCustomerSearch] = useState([]);
-  const [lastOrderSuggestion, setLastOrderSuggestion] = useState(null);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [selectedProduct, setSelectedProduct] = useState('');
   const [quantity, setQuantity] = useState(''); 
   const [customPrice, setCustomPrice] = useState(''); 
-  const [isPriceFromHistory, setIsPriceFromHistory] = useState(false);
   const debouncedCustomerSearch = useDebouncedValue(customerSearch, 300);
   const nextOrdersRequest = useLatestRequest();
   const nextCustomerSearchRequest = useLatestRequest();
-  const nextLastOrderRequest = useLatestRequest();
 
   const fetchData = useCallback(async (page = 1, append = false) => {
     if (!isReady) return;
@@ -212,15 +204,9 @@ const Orders = () => {
   useEffect(() => {
       if (selectedProduct) {
           const product = products.find(p => p._id === selectedProduct);
-          let priceToSet = product.salePrice;
-          let fromHistory = false;
-          if (lastOrderSuggestion) {
-              const pastItem = lastOrderSuggestion.items.find(i => i.productId === selectedProduct);
-              if (pastItem) { priceToSet = pastItem.price; fromHistory = true; }
-          }
-          setCustomPrice(priceToSet); setIsPriceFromHistory(fromHistory);
-      } else { setCustomPrice(''); setIsPriceFromHistory(false); }
-  }, [selectedProduct, products, lastOrderSuggestion]);
+          setCustomPrice(product ? product.salePrice : '');
+      } else { setCustomPrice(''); }
+  }, [selectedProduct, products]);
 
   useEffect(() => {
     const isLatest = nextCustomerSearchRequest();
@@ -252,24 +238,8 @@ const Orders = () => {
     else if (e.key === 'Escape') { setShowCustomerResults(false); }
   };
 
-  const selectCustomer = async (customer) => {
-    const isLatest = nextLastOrderRequest();
+  const selectCustomer = (customer) => {
     setSelectedCustomer(customer._id); setCustomerSearch(customer.name); setShowCustomerResults(false); setHighlightedIndex(-1);
-    setLastOrderSuggestion(null);
-    try {
-      const res = await axios.get(`${API_URL}/api/orders/last/${customer._id}`);
-      if (!isLatest()) return;
-      setLastOrderSuggestion(res.data || null);
-    } catch (err) {
-      if (!isLatest()) return;
-      console.error(err);
-    }
-  };
-
-  const applyLastOrder = () => {
-      if(!lastOrderSuggestion) return;
-      const suggestionItems = lastOrderSuggestion.items.map(item => ({ ...item, total: item.price * item.quantity }));
-      setCart(suggestionItems); setLastOrderSuggestion(null);
   };
 
   const addToCart = () => {
@@ -277,13 +247,13 @@ const Orders = () => {
     const productDetails = products.find(p => p._id === selectedProduct);
     const finalPrice = customPrice ? parseFloat(customPrice) : productDetails.salePrice;
     const newItem = { productName: productDetails.name, productId: productDetails._id, quantity: parseInt(quantity), price: finalPrice, total: finalPrice * parseInt(quantity) };
-    setCart([...cart, newItem]); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setIsPriceFromHistory(false);
+    setCart([...cart, newItem]); setSelectedProduct(''); setQuantity(''); setCustomPrice('');
   };
 
   const removeFromCart = (index) => { const newCart = [...cart]; newCart.splice(index, 1); setCart(newCart); };
   const calculateTotal = () => cart.reduce((acc, item) => acc + item.total, 0);
 
-  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setEditingIsDelivered(false); setEditingPaymentMethod('-'); setEditingTimePart(''); setHighlightedIndex(-1); };
+  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setEditingOrderId(null); setEditingIsDelivered(false); setEditingPaymentMethod('-'); setHighlightedIndex(-1); };
 
   const handleSaveOrder = async () => {
     if (isSubmitting) return;
@@ -292,7 +262,6 @@ const Orders = () => {
     const customerDetails = customers.find(c => c._id === selectedCustomer);
     if (!customerDetails) { showToastMessage("Müşteri bulunamadı.", "error"); return; }
     const orderPayload = { customerName: customerDetails.name, customerId: customerDetails._id, items: cart, totalAmount: calculateTotal() };
-    if (orderDate) orderPayload.date = `${orderDate}T${editingTimePart || getTimePart(new Date())}`;
     if (editingOrderId && editingIsDelivered) orderPayload.paymentMethod = editingPaymentMethod;
     setIsSubmitting(true);
     try {
@@ -318,10 +287,9 @@ const Orders = () => {
       setSelectedCustomer(order.customerId); setCustomerSearch(order.customerName);
       setOrderDate(order.date ? getLocalDateString(new Date(order.date)) : '');
       const loadedCart = order.items.map(item => ({ ...item, total: item.price * item.quantity }));
-      setCart(loadedCart); setEditingOrderId(order._id);
+      setCart(loadedCart);       setEditingOrderId(order._id);
       setEditingIsDelivered(order.status === 'Teslim Edildi');
       setEditingPaymentMethod(order.paymentMethod || '-');
-      setEditingTimePart(order.date ? getTimePart(new Date(order.date)) : '');
       setShowModal(true);
   };
 
@@ -497,8 +465,9 @@ const Orders = () => {
                         )}
                     </div>
                     <div>
-                        <label className="text-sm text-gray-400 mb-1 block">Sipariş Tarihi (Opsiyonel)</label>
-                        <input type="date" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
+                        <label className="text-sm text-gray-400 mb-1 block">Sipariş Tarihi (Otomatik)</label>
+                        <input type="date" className="w-full bg-gray-700 border border-gray-600 text-gray-400 p-2 rounded outline-none text-sm cursor-not-allowed" value={orderDate} disabled readOnly />
+                        <p className="text-xs text-gray-500 mt-1">Sipariş tarihi otomatik olarak girildiği güne ayarlanır ve değiştirilemez.</p>
                     </div>
                     {editingOrderId && editingIsDelivered && (
                         <div>
@@ -512,25 +481,13 @@ const Orders = () => {
                             </select>
                         </div>
                     )}
-                    {lastOrderSuggestion && (
-                        <div className="bg-purple-900/40 border border-purple-500/50 p-4 rounded-lg animate-fade-in-down">
-                            <div className="flex justify-between items-center mb-3">
-                                <span className="text-purple-300 text-xs font-bold uppercase tracking-wider flex items-center gap-1"><RotateCcw size={14}/> Son Sipariş ({new Date(lastOrderSuggestion.date).toLocaleDateString()})</span>
-                                <span className="text-white font-bold text-sm bg-purple-600/50 px-2 py-1 rounded">{lastOrderSuggestion.totalAmount} ₺</span>
-                            </div>
-                            <div className="space-y-2 mb-4">
-                                {lastOrderSuggestion.items.map((item, idx) => (<div key={idx} className="flex justify-between text-sm text-gray-300 border-b border-purple-500/20 pb-1 last:border-0"><span>{item.quantity}x {item.productName}</span><span className="text-purple-200">{item.price} ₺</span></div>))}
-                            </div>
-                            <button onClick={applyLastOrder} className="w-full bg-purple-600 hover:bg-purple-500 text-white py-2 rounded-md text-sm font-bold flex items-center justify-center gap-2 transition-colors"><ChevronRight size={16}/> Siparişi Kopyala</button>
-                        </div>
-                    )}
                     <div>
                         <label className="text-sm text-gray-400 mb-1 block">Ürün Seçin</label>
                         <select className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={selectedProduct} onChange={(e) => setSelectedProduct(e.target.value)}><option value="">Ürün Seç...</option>{products.map(p => (<option key={p._id} value={p._id}>{p.name}</option>))}</select>
                     </div>
                     <div className="flex gap-4">
                         <div className="flex-1"><label className="text-sm text-gray-400 mb-1 block">Adet</label><input type="number" min="1" placeholder="Adet" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={quantity} onChange={(e) => setQuantity(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
-                        <div className="flex-1 relative"><label className="text-sm text-gray-400 mb-1 flex justify-between items-center">Birim Fiyat (TL) {isPriceFromHistory && <span className="text-[10px] text-green-400 flex items-center gap-1"><Tag size={10}/> Özel Fiyat</span>}</label><input type="number" placeholder="Fiyat" className={`w-full bg-gray-700 border text-white p-2 rounded focus:border-blue-500 outline-none font-bold text-sm ${isPriceFromHistory ? 'border-green-500/50 text-green-300' : 'border-gray-600'}`} value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
+                        <div className="flex-1 relative"><label className="text-sm text-gray-400 mb-1 block">Birim Fiyat (TL)</label><input type="number" placeholder="Fiyat" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none font-bold text-sm" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
                     </div>
                     <button onClick={addToCart} className="mt-auto bg-blue-600 hover:bg-blue-700 text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-colors">SEPETE EKLE ➡️</button>
                 </div>

@@ -134,7 +134,7 @@ const Debts = () => {
         setManualDebtData((prev) => ({ ...prev, date: serverDate }));
     }, [serverDate]);
 
-    const openPayModal = (debtor) => { setSelectedDebtor(debtor); setPayAmount(''); setPayMethod('Nakit'); setPayDate(serverDate || getLocalDateString()); setShowPayModal(true); };
+    const openPayModal = (debtor) => { setSelectedDebtor(debtor); setPayAmount(debtor?.totalDebt ?? ''); setPayMethod('Nakit'); setPayDate(serverDate || getLocalDateString()); setShowPayModal(true); };
     
     const handlePayment = async () => {
         if (isSubmitting) return;
@@ -417,7 +417,7 @@ const Debts = () => {
                     <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96 shadow-2xl">
                         <h3 className="text-xl font-bold mb-2 text-white">Tahsilat Girişi</h3>
                         <p className="text-gray-400 mb-6 text-sm">Müşteri: <span className="text-blue-400 font-bold">{selectedDebtor.name}</span></p>
-                        <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödenen Tutar (TL)</label><input type="number" autoFocus className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded text-xl font-bold focus:border-green-500 outline-none" placeholder="0.00" value={payAmount} onChange={e => setPayAmount(e.target.value)}/></div>
+                        <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödenen Tutar (TL)</label><input type="number" autoFocus min="0" step="0.01" className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded text-xl font-bold focus:border-green-500 outline-none" placeholder="0.00" value={payAmount} onChange={e => setPayAmount(e.target.value)} onFocus={e => e.target.select()}/></div>
                         <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödeme Tarihi</label><input type="date" className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none focus:border-green-500" value={payDate} onChange={e => setPayDate(e.target.value)}/></div>
                         <div className="mb-6"><label className="block text-xs text-gray-500 mb-1">Ödeme Yöntemi</label><select className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none" value={payMethod} onChange={e => setPayMethod(e.target.value)}><option value="Nakit">💵 Nakit</option><option value="IBAN">🏦 IBAN / Havale</option><option value="K.Kartı">💳 Kredi Kartı</option></select></div>
                         <div className="flex gap-3"><button onClick={handlePayment} disabled={isSubmitting} className="flex-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-lg font-bold">{isSubmitting ? 'Kaydediliyor...' : 'ONAYLA'}</button><button onClick={() => setShowPayModal(false)} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg">İptal</button></div>

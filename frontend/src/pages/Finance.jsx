@@ -23,6 +23,8 @@ const EXPENSE_CATEGORIES = [
   'Sigortalar',
   'Zayi/Fire',
   'İade',
+  'Benzin',
+  'Muhasebe',
   'Diğer'
 ];
 
@@ -94,12 +96,12 @@ const Finance = () => {
     
     const handleAddExpense = async () => {
         if (isSubmitting) return;
-        const title = newExpense.title.trim();
+        const note = newExpense.title.trim();
         const amount = parseFloat(newExpense.amount);
-        if(!title || !newExpense.amount || isNaN(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
+        if(!newExpense.amount || isNaN(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
         setIsSubmitting(true);
         try { 
-            const payload = { ...newExpense, title };
+            const payload = { ...newExpense, title: note || newExpense.category };
             if (newExpense.date) payload.date = newExpense.date;
             await axios.post(`${API_URL}/api/expenses`, payload); 
             setShowExpenseModal(false); 
@@ -443,7 +445,7 @@ const Finance = () => {
                     </div>
                 </div>
             )}
-            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><input type="text" placeholder="Gider Açıklaması (Örn: Benzin)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/><input type="number" placeholder="Tutar (TL)" className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/><select className="w-full bg-gray-700 text-white p-3 rounded mb-3 outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select><label className="block text-xs text-gray-400 mb-3">Gider Tarihi<input type="date" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.date} onChange={e=>setNewExpense({...newExpense, date:e.target.value})}/></label><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
+            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><label className="block text-xs text-gray-400 mb-3">Kategori<select autoFocus className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select></label><label className="block text-xs text-gray-400 mb-3">Tutar (TL)<input type="number" min="0" step="0.01" placeholder="0.00" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/></label><label className="block text-xs text-gray-400 mb-4">Not (opsiyonel)<input type="text" placeholder="Örn: Benzin fişi" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/></label><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
         </div>
     );
 };

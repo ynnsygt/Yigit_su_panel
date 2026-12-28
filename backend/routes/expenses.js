@@ -38,10 +38,12 @@ module.exports = ({ Expense }) => {
     router.post('/', validateBody(schemas.expenseCreate), async (req, res, next) => {
         try {
             const expenseDate = req.body.date !== undefined ? optionalDate(req.body.date, 'tarih') : undefined;
+            const category = req.body.category === undefined ? 'Genel' : (optionalString(req.body.category, 'Kategori').trim() || 'Genel');
+            const note = optionalString(req.body.title, 'Gider notu');
             const newExpense = new Expense({
-                title: requireString(req.body.title, 'Gider açıklaması'),
+                title: note?.trim() || category,
                 amount: requirePositiveNumber(req.body.amount, 'Gider tutarı'),
-                category: req.body.category === undefined ? 'Genel' : (optionalString(req.body.category, 'Kategori') || 'Genel'),
+                category,
                 date: expenseDate || new Date()
             });
             await newExpense.save();
