@@ -8,8 +8,7 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const BulkSale = require('./models/BulkSale');
-const { parseBackupFile, restoreBackupData } = require('./utils/backupHelpers');
+const { createBackupDocument, parseBackupFile, restoreBackupData } = require('./utils/backupHelpers');
 const { withOptionalTransaction } = require('./utils/transaction');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
@@ -20,8 +19,7 @@ const models = {
     customers: Customer,
     orders: Order,
     payments: Payment,
-    expenses: Expense,
-    bulkSales: BulkSale
+    expenses: Expense
 };
 
 const parseArgs = (argv) => {
@@ -84,19 +82,53 @@ async function restoreDatabase() {
     try {
         await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 5000 });
         console.log('\n✅ MongoDB Bağlantısı Başarılı');
-        const firstModel = Object.values(models)[0];
-        const restored = firstModel
-            ? await withOptionalTransaction(firstModel, (txSession) => restoreBackupData({
-                payload,
-                models,
-                replace: args.replace,
-                session: txSession
-            }))
-            : await restoreBackupData({ payload, models, replace: args.replace });
-        console.log('\n✅ Geri yükleme tamamlandı:');
-        Object.entries(restored).forEach(([name, count]) => {
-            console.log(`   ✓ ${name}: ${count} kayıt`);
-        });
+
+        let safetyPayload = null;
+        if (args.replace) {
+            console.log('\nMevcut veriler geri yükleme öncesi güvenlik yedeğine alınıyor...');
+            const currentCollections = {};
+            for (const [name, model] of Object.entries(models)) {
+                currentCollections[name] = await model.find().lean();
+            }
+            safetyPayload = createBackupDocument({
+                timestamp: new Date().toISOString(),
+                mongoUri: MONGO_URI.replace(/mongodb:\/\/.*@/, 'mongodb://***:***@'),
+                collections: currentCollections
+            });
+            await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
+            const safetyFile = path.join(
+                BACKUP_DIR,
+                `pre_restore_${new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19)}.json`
+            );
+            await fs.promises.writeFile(safetyFile, JSON.stringify(safetyPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
+            console.log(`Güvenlik yedeği: ${safetyFile}`);
+        }
+
+        try {
+            const firstModel = Object.values(models)[0];
+            const restored = firstModel
+                ? await withOptionalTransaction(firstModel, (txSession) => restoreBackupData({
+                    payload,
+                    models,
+                    replace: args.replace,
+                    session: txSession
+                }))
+                : await restoreBackupData({ payload, models, replace: args.replace });
+            console.log('\n✅ Geri yükleme tamamlandı:');
+            Object.entries(restored).forEach(([name, count]) => {
+                console.log(`   ✅ ${name}: ${count} kayıt`);
+            });
+        } catch (restoreError) {
+            if (safetyPayload) {
+                try {
+                    await restoreBackupData({ payload: safetyPayload, models, replace: true });
+                    console.error('Geri yükleme başarısız; mevcut veriler güvenlik yedeğinden geri getirildi.');
+                } catch (rollbackError) {
+                    console.error('Güvenlik yedeğinden geri getirme de başarısız:', rollbackError.message);
+                }
+            }
+            throw restoreError;
+        }
     } catch (error) {
         exitCode = 1;
         console.error('❌ Geri yükleme hatası:', error.message);

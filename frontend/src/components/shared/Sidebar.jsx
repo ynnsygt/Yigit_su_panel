@@ -1,19 +1,17 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { 
-  LayoutDashboard, Package, ShoppingCart, Users, Wallet, CreditCard, Truck, BarChart3
+  Package, ShoppingCart, Users, Wallet, CreditCard, BarChart3
 } from 'lucide-react';
 
 const Sidebar = () => {
   const location = useLocation();
   const menuItems = [
-    { name: 'Genel Bakış', path: '/', icon: <LayoutDashboard size={20} aria-hidden="true" /> },
-    { name: 'Ürünler', path: '/products', icon: <Package size={20} aria-hidden="true" /> },
     { name: 'Siparişler', path: '/orders', icon: <ShoppingCart size={20} aria-hidden="true" /> },
-    { name: 'Toplu Satış', path: '/bulk-sales', icon: <Truck size={20} aria-hidden="true" /> },
     { name: 'Müşteriler', path: '/customers', icon: <Users size={20} aria-hidden="true" /> },
+    { name: 'Ürünler', path: '/products', icon: <Package size={20} aria-hidden="true" /> },
+    { name: 'Cariler', path: '/debts', icon: <CreditCard size={20} aria-hidden="true" /> },
     { name: 'Finans', path: '/finance', icon: <Wallet size={20} aria-hidden="true" /> },
-    { name: 'Borçlar', path: '/debts', icon: <CreditCard size={20} aria-hidden="true" /> },
     { name: 'Raporlar', path: '/reports', icon: <BarChart3 size={20} aria-hidden="true" /> },
   ];
 

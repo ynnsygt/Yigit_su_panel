@@ -6,7 +6,6 @@ const Customer = require('../models/Customer');
 const Order = require('../models/Order');
 const Payment = require('../models/Payment');
 const Expense = require('../models/Expense');
-const BulkSale = require('../models/BulkSale');
 const IdempotencyKey = require('../models/IdempotencyKey');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
@@ -17,7 +16,6 @@ const models = {
     orders: Order,
     payments: Payment,
     expenses: Expense,
-    bulkSales: BulkSale,
     idempotencykeys: IdempotencyKey
 };
 

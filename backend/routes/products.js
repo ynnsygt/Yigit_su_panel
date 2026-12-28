@@ -14,7 +14,7 @@ const { getPagination, buildPaginatedResponse } = require('../utils/pagination')
 const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
-module.exports = ({ Product, Expense, Order, BulkSale }) => {
+module.exports = ({ Product, Expense, Order }) => {
     const router = express.Router();
 
     router.get('/', async (req, res, next) => {
@@ -87,17 +87,6 @@ module.exports = ({ Product, Expense, Order, BulkSale }) => {
                 });
                 if (activeOrder) {
                     return res.status(400).json({ error: 'Bu ürün teslim edilmemiş bir siparişte kullanıldığı için silinemez.' });
-                }
-            }
-
-            if (BulkSale) {
-                const activeBulkSale = await BulkSale.findOne({
-                    'items.product._id': id,
-                    isCancelled: { $ne: true },
-                    status: { $nin: ['İptal', 'Tamamlandı'] }
-                });
-                if (activeBulkSale) {
-                    return res.status(400).json({ error: 'Bu ürün devam eden bir toplu satışta kullanıldığı için silinemez.' });
                 }
             }
 

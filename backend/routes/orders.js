@@ -10,9 +10,11 @@ const {
     toFiniteNumber
 } = require('../utils/validation');
 const { withOptionalTransaction } = require('../utils/transaction');
+const { withKeyedMutex } = require('../utils/keyedMutex');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { parseLocalDate, getLocalDateString } = require('../utils/dateHelpers');
-const { requirePaymentMethod } = require('../utils/paymentMethods');
+const { requirePaymentMethod, normalizePaymentMethod } = require('../utils/paymentMethods');
+const { calculateCustomerDebts } = require('../utils/debtHelpers');
 const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
@@ -80,7 +82,29 @@ const decrementStock = async (Product, productId, quantity, txSession) => {
     return Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }, findOptions);
 };
 
-module.exports = ({ Order, Product, Customer }) => {
+const loadCustomerDebtSnapshot = async ({ Order, Payment }, customerId, excludeOrderId, txSession) => {
+    if (!customerId) return { otherDebt: 0, totalPaid: 0 };
+    const findOptions = txSession ? { session: txSession } : {};
+    const [orders, payments] = await Promise.all([
+        Order.find({ customerId, status: 'Teslim Edildi' }, null, findOptions).lean(),
+        Payment.find({ customerId, writtenOff: { $ne: true } }, null, findOptions).lean()
+    ]);
+    const otherOrders = orders.filter((order) => String(order._id) !== String(excludeOrderId));
+    const debtMap = calculateCustomerDebts(otherOrders, payments);
+    const customerKey = String(customerId);
+    return {
+        otherDebt: debtMap[customerKey]?.debt || 0,
+        totalPaid: debtMap[customerKey]?.paid || 0
+    };
+};
+
+const ensureDebtAllowsChange = (debtSnapshot, nextDebt) => {
+    if (debtSnapshot.otherDebt + nextDebt < debtSnapshot.totalPaid) {
+        throw createHttpError(400, 'Bu müşteriye ait tahsilatlar bulunduğu için sipariş tutarı veya ödeme yöntemi bu şekilde değiştirilemez.');
+    }
+};
+
+module.exports = ({ Order, Product, Customer, Payment }) => {
     const router = express.Router();
 
     router.get('/', async (req, res, next) => {
@@ -205,7 +229,7 @@ module.exports = ({ Order, Product, Customer }) => {
                 }
             };
 
-            const createdOrder = await withOptionalTransaction(Order, applyCreate);
+            const createdOrder = await withKeyedMutex(`customer:${customerId}`, () => withOptionalTransaction(Order, applyCreate));
             res.json(createdOrder);
         } catch (err) {
             respondWithError(err, res, next);
@@ -215,6 +239,9 @@ module.exports = ({ Order, Product, Customer }) => {
     router.put('/:id', validateBody(schemas.orderUpdate), async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
+            const previewOrder = await Order.findById(id);
+            if (!previewOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
+            const lockKey = previewOrder.customerId ? `customer:${previewOrder.customerId}` : `order:${id}`;
 
             const bodyUpdate = {};
             if (req.body.customerName !== undefined) bodyUpdate.customerName = requireString(req.body.customerName, 'Müşteri adı');
@@ -240,6 +267,10 @@ module.exports = ({ Order, Product, Customer }) => {
                 const existingOrder = await Order.findById(id, null, findOptions);
                 if (!existingOrder) {
                     throw createHttpError(404, 'Sipariş bulunamadı');
+                }
+
+                if (bodyUpdate.paymentMethod === '-' && existingOrder.status === 'Teslim Edildi') {
+                    throw createHttpError(400, 'Teslim edilmiş siparişin ödeme yöntemi boş bırakılamaz');
                 }
 
                 if (bodyUpdate.customerId !== undefined) {
@@ -319,6 +350,26 @@ module.exports = ({ Order, Product, Customer }) => {
                     }
                     if (updatePayload.date === undefined) delete updatePayload.date;
 
+                    if (existingOrder.status === 'Teslim Edildi' && Payment && existingOrder.customerId) {
+                        const nextPaymentMethod = updatePayload.paymentMethod !== undefined
+                            ? updatePayload.paymentMethod
+                            : existingOrder.paymentMethod;
+                        const wasDebt = normalizePaymentMethod(existingOrder.paymentMethod) === 'Borç';
+                        const willBeDebt = normalizePaymentMethod(nextPaymentMethod) === 'Borç';
+                        if (wasDebt || willBeDebt) {
+                            const nextTotal = updatePayload.totalAmount !== undefined
+                                ? updatePayload.totalAmount
+                                : toFiniteNumber(existingOrder.totalAmount) || 0;
+                            const debtSnapshot = await loadCustomerDebtSnapshot(
+                                { Order, Payment },
+                                existingOrder.customerId,
+                                id,
+                                txSession
+                            );
+                            ensureDebtAllowsChange(debtSnapshot, willBeDebt ? nextTotal : 0);
+                        }
+                    }
+
                     const updatedOrder = await Order.findByIdAndUpdate(id, updatePayload, updateOptions);
                     if (!updatedOrder) {
                         throw createHttpError(404, 'Sipariş bulunamadı');
@@ -334,7 +385,7 @@ module.exports = ({ Order, Product, Customer }) => {
                 }
             };
 
-            const updatedOrder = await withOptionalTransaction(Order, applyUpdate);
+            const updatedOrder = await withKeyedMutex(lockKey, () => withOptionalTransaction(Order, applyUpdate));
             res.json(updatedOrder);
         } catch (err) {
             respondWithError(err, res, next);
@@ -344,6 +395,10 @@ module.exports = ({ Order, Product, Customer }) => {
     router.put('/:id/status', validateBody(schemas.orderStatusUpdate), async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
+            const previewOrder = await Order.findById(id);
+            if (!previewOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
+            const lockKey = previewOrder.customerId ? `customer:${previewOrder.customerId}` : `order:${id}`;
+
             const update = {};
             if (req.body.status !== undefined) {
                 const status = requireString(req.body.status, 'Durum');
@@ -358,7 +413,39 @@ module.exports = ({ Order, Product, Customer }) => {
                 throw createHttpError(400, 'Güncellenecek alan belirtilmedi');
             }
 
-            const updatedOrder = await Order.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+            const updatedOrder = await withKeyedMutex(lockKey, () => withOptionalTransaction(Order, async (txSession) => {
+                const findOptions = txSession ? { session: txSession } : {};
+                const updateOptions = txSession
+                    ? { new: true, runValidators: true, session: txSession }
+                    : { new: true, runValidators: true };
+                const existing = await Order.findById(id, null, findOptions);
+                if (!existing) throw createHttpError(404, 'Sipariş bulunamadı');
+
+                const nextStatus = update.status !== undefined ? update.status : existing.status;
+                const nextPaymentMethod = update.paymentMethod !== undefined
+                    ? update.paymentMethod
+                    : existing.paymentMethod;
+                if (existing.status !== 'Teslim Edildi' && nextStatus === 'Teslim Edildi' && nextPaymentMethod === '-') {
+                    throw createHttpError(400, 'Teslim edilmiş sipariş için ödeme yöntemi seçilmelidir');
+                }
+
+                const wasDeliveredDebt = existing.status === 'Teslim Edildi'
+                    && normalizePaymentMethod(existing.paymentMethod) === 'Borç';
+                const willBeDeliveredDebt = nextStatus === 'Teslim Edildi'
+                    && normalizePaymentMethod(nextPaymentMethod) === 'Borç';
+                if (existing.customerId && (wasDeliveredDebt || willBeDeliveredDebt)) {
+                    const debtSnapshot = await loadCustomerDebtSnapshot(
+                        { Order, Payment },
+                        existing.customerId,
+                        id,
+                        txSession
+                    );
+                    const nextDebt = willBeDeliveredDebt ? (toFiniteNumber(existing.totalAmount) || 0) : 0;
+                    ensureDebtAllowsChange(debtSnapshot, nextDebt);
+                }
+
+                return Order.findByIdAndUpdate(id, update, updateOptions);
+            }));
             if (!updatedOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
             res.json(updatedOrder);
         } catch (err) {
@@ -369,14 +456,29 @@ module.exports = ({ Order, Product, Customer }) => {
     router.delete('/:id', async (req, res, next) => {
         try {
             const id = requireObjectId(req.params.id, 'sipariş kimliği');
+            const previewOrder = await Order.findById(id);
+            if (!previewOrder) return res.status(404).json({ error: 'Sipariş bulunamadı' });
+            const lockKey = previewOrder.customerId ? `customer:${previewOrder.customerId}` : `order:${id}`;
 
-            const applyDelete = async (session) => {
+            await withKeyedMutex(lockKey, () => withOptionalTransaction(Order, async (session) => {
                 const findOptions = session ? { session } : {};
                 const updateOptions = session ? { session } : {};
 
                 const order = await Order.findById(id, null, findOptions);
                 if (!order) {
                     throw createHttpError(404, 'Sipariş bulunamadı');
+                }
+
+                if (order.status === 'Teslim Edildi' && order.customerId) {
+                    const debtSnapshot = await loadCustomerDebtSnapshot(
+                        { Order, Payment },
+                        order.customerId,
+                        id,
+                        session
+                    );
+                    if (debtSnapshot.otherDebt < debtSnapshot.totalPaid) {
+                        throw createHttpError(400, 'Bu siparişe bağlı tahsilat kayıtları bulunduğu için sipariş silinemez.');
+                    }
                 }
 
                 const items = Array.isArray(order.items) ? order.items : [];
@@ -403,9 +505,7 @@ module.exports = ({ Order, Product, Customer }) => {
                     }
                     throw err;
                 }
-            };
-
-            await withOptionalTransaction(Order, applyDelete);
+            }));
             res.json({ msg: 'Silindi' });
         } catch (err) {
             respondWithError(err, res, next);

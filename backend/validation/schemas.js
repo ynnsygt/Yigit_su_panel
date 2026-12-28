@@ -1,5 +1,5 @@
 const { z } = require('zod');
-const { normalizePaymentMethod, PAYMENT_METHODS } = require('../utils/paymentMethods');
+const { normalizePaymentMethod, PAYMENT_METHODS, COLLECTION_PAYMENT_METHODS } = require('../utils/paymentMethods');
 
 const objectId = (label) => z.string({ error: `Geçersiz ${label}` })
     .regex(/^[0-9a-fA-F]{24}$/, `Geçersiz ${label}`);
@@ -35,8 +35,17 @@ const paymentMethod = (label = 'Ödeme yöntemi') => z.string({ error: `${label}
     )
     .transform(normalizePaymentMethod);
 
+const collectionPaymentMethod = (label = 'Ödeme yöntemi') => paymentMethod(label)
+    .refine(
+        (value) => COLLECTION_PAYMENT_METHODS.includes(value),
+        `Geçersiz ${label}`
+    );
+
 const dateString = (label = 'tarih') => z.string({ error: `Geçersiz ${label}` })
     .regex(/^\d{4}-\d{2}-\d{2}$/, `Geçersiz ${label}`);
+
+const dateTimeString = (label = 'tarih') => z.string({ error: `Geçersiz ${label}` })
+    .regex(/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/, `Geçersiz ${label}`);
 
 const orderItem = z.object({
     productId: objectId('ürün kimliği'),
@@ -51,7 +60,7 @@ const orderCreate = z.object({
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    date: dateString('tarih').optional()
+    date: dateTimeString('tarih').optional()
 }).passthrough();
 
 const orderUpdate = z.object({
@@ -60,7 +69,7 @@ const orderUpdate = z.object({
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    date: dateString('tarih').optional(),
+    date: dateTimeString('tarih').optional(),
     note: optionalString('Not')
 }).passthrough();
 
@@ -72,42 +81,17 @@ const orderStatusUpdate = z.object({
     note: optionalString('Not')
 }).passthrough();
 
-const bulkSaleCreate = z.object({
-    customer: z.object({
-        _id: objectId('müşteri kimliği'),
-        name: requiredString('Müşteri adı'),
-        contact: optionalString('İletişim')
-    }).passthrough(),
-    items: z.array(z.object({
-        product: z.object({
-            _id: objectId('ürün kimliği'),
-            name: optionalString('Ürün adı'),
-            category: optionalString('Kategori'),
-            salePrice: nonNegativeNumber('Satış fiyatı').optional()
-        }).passthrough(),
-        quantity: positiveInteger('Adet'),
-        unitPrice: positiveNumber('Birim fiyat')
-    }).passthrough()).min(1, 'En az bir ürün satırı gerekli'),
-    paymentMethod: paymentMethod().optional(),
-    notes: optionalString('Notlar')
-}).passthrough();
-
-const bulkSaleDeliver = z.object({
-    itemIndex: nonNegativeInteger('Ürün satırı'),
-    deliveredQuantity: nonNegativeInteger('Teslim miktarı')
-}).passthrough();
-
 const paymentCreate = z.object({
     customerId: objectId('müşteri kimliği'),
     amount: positiveNumber('Tahsilat tutarı'),
-    method: paymentMethod().optional(),
+    method: collectionPaymentMethod().optional(),
     orderId: z.union([objectId('sipariş kimliği'), z.literal(''), z.null()]).optional(),
     date: dateString('tarih').optional()
 }).passthrough();
 
 const paymentUpdate = z.object({
     amount: positiveNumber('Tahsilat tutarı').optional(),
-    method: paymentMethod().optional(),
+    method: collectionPaymentMethod().optional(),
     date: dateString('tarih').optional()
 }).passthrough();
 
@@ -179,8 +163,6 @@ module.exports = {
     orderCreate,
     orderUpdate,
     orderStatusUpdate,
-    bulkSaleCreate,
-    bulkSaleDeliver,
     paymentCreate,
     paymentUpdate,
     customerCreate,

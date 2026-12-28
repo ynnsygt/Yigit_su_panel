@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import { BarChart3, ChevronLeft, ChevronRight, FileDown, TrendingUp, Wallet, CreditCard, Package } from 'lucide-react';
+import { BarChart3, ChevronLeft, ChevronRight, FileDown, TrendingUp, Wallet, CreditCard, Package, ShoppingCart, DollarSign, Tag } from 'lucide-react';
 import { LoadingSpinner, ErrorState, Toast, PaymentMethodsBarChart, FinancialComparisonChart } from '../components/shared';
 import { useToast } from '../hooks/useToast';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import { API_URL } from '../config';
 import { getLocalDateString } from '../utils/appHelpers';
 import { getApiErrorMessage } from '../utils/apiError';
-import { formatCurrencyForExcel } from '../utils/formatters';
-import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
+import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 
 const PERIODS = [
   { value: 'daily', label: 'Günlük' },
@@ -47,20 +48,26 @@ const Reports = () => {
   const [profitData, setProfitData] = useState(null);
   const [salesData, setSalesData] = useState({ sales: [], pagination: null });
   const [reportRange, setReportRange] = useState(null);
+  const nextPeriodRequest = useLatestRequest();
+  const nextSalesRequest = useLatestRequest();
 
   const fetchSales = useCallback(async (selectedPage, range) => {
+    const isLatest = nextSalesRequest();
     setLoadError('');
     try {
       const salesRes = await axios.get(`${API_URL}/api/reports/product-sales`, {
         params: { startDate: range.startDate, endDate: range.endDate, page: selectedPage, limit: 10 }
       });
+      if (!isLatest()) return;
       setSalesData(salesRes.data);
     } catch (err) {
+      if (!isLatest()) return;
       setLoadError(getApiErrorMessage(err, 'Ürün satışları yüklenemedi'));
     }
-  }, []);
+  }, [nextSalesRequest]);
 
   const fetchPeriodData = useCallback(async (selectedPeriod) => {
+    const isLatest = nextPeriodRequest();
     setIsLoading(true);
     setLoadError('');
     setReportRange(null);
@@ -69,6 +76,7 @@ const Reports = () => {
       const summaryRes = await axios.get(`${API_URL}/api/reports/summary`, {
         params: { period: selectedPeriod }
       });
+      if (!isLatest()) return;
       const summary = summaryRes.data;
       setSummaryData(summary);
       const startDate = summary.dateRange?.startDate || getLocalDateString(new Date(summary.startDate));
@@ -77,14 +85,16 @@ const Reports = () => {
       const profitRes = await axios.get(`${API_URL}/api/reports/profit-loss`, {
         params: { startDate, endDate }
       });
+      if (!isLatest()) return;
       setProfitData(profitRes.data);
       setReportRange({ startDate, endDate });
     } catch (err) {
+      if (!isLatest()) return;
       setLoadError(getApiErrorMessage(err, 'Rapor verileri yüklenemedi'));
     } finally {
-      setIsLoading(false);
+      if (isLatest()) setIsLoading(false);
     }
-  }, []);
+  }, [nextPeriodRequest]);
 
   useEffect(() => {
     fetchPeriodData(period);
@@ -100,34 +110,89 @@ const Reports = () => {
     setPage(1);
   };
 
-  const handleExport = () => {
+  const fetchAllProductSales = useCallback(async (range) => {
+    const allSales = [];
+    let currentPage = 1;
+    let totalPages = 1;
+    do {
+      const res = await axios.get(`${API_URL}/api/reports/product-sales`, {
+        params: { startDate: range.startDate, endDate: range.endDate, page: currentPage, limit: 200 }
+      });
+      const payload = res.data || {};
+      allSales.push(...(payload.sales || []));
+      totalPages = payload.pagination?.totalPages || 1;
+      currentPage += 1;
+    } while (currentPage <= totalPages);
+    return allSales;
+  }, []);
+
+  const handleExport = async () => {
     if (!summaryData) return;
-    const s = summaryData.summary || {};
-    const summaryRows = [
-      ['Toplam Satış (Tahakkuk)', formatCurrencyForExcel(s.totalRevenue || 0)],
-      ['Nakit Girişi', formatCurrencyForExcel(s.cashInflow || 0)],
-      ['Tahsilatlar', formatCurrencyForExcel(s.totalCollections || 0)],
-      ['Toplu Satış Nakit', formatCurrencyForExcel(s.bulkCashSales || 0)],
-      ['Toplu Satış Borç', formatCurrencyForExcel(s.bulkDebtSales || 0)],
-      ['Toplam Gider', formatCurrencyForExcel(s.totalExpenses || 0)],
-      ['Toplam Maliyet', formatCurrencyForExcel(s.totalCost || 0)],
-      ['Net Kâr', formatCurrencyForExcel(s.netProfit || 0)],
-      ['Kasa Durumu', formatCurrencyForExcel(s.currentCash || 0)]
-    ];
-    const productRows = (profitData?.costs?.byProduct || []).map((p, i) => [
-      i + 1, p.productName, p.quantity, formatCurrencyForExcel(p.revenue), formatCurrencyForExcel(p.cost), formatCurrencyForExcel(p.profit), `${p.margin}%`
-    ]);
-    const salesRows = (salesData.sales || []).map((p, i) => [
-      i + 1, p.productName, p.totalQuantity, formatCurrencyForExcel(p.totalRevenue), formatCurrencyForExcel(p.totalCost), formatCurrencyForExcel(p.profit)
-    ]);
-    exportSectionedExcelWithToast([
-      addSummarySection(summaryRows, { title: 'RAPOR ÖZETİ' }),
-      { title: 'ÜRÜN KÂRLILIĞI', headers: ['#', 'Ürün', 'Adet', 'Gelir', 'Maliyet', 'Kâr', 'Marj'], rows: productRows },
-      { title: 'ÜRÜN SATIŞLARI', headers: ['#', 'Ürün', 'Adet', 'Gelir', 'Maliyet', 'Kâr'], rows: salesRows }
-    ], 'Raporlar', `rapor_${period}`, showToast);
+    try {
+      const s = summaryData.summary || {};
+      const paymentTotals = s.paymentMethodTotals || summaryData.breakdown?.paymentMethods || {};
+      const allSales = reportRange ? await fetchAllProductSales(reportRange) : (salesData.sales || []);
+      const periodLabel = PERIODS.find((item) => item.value === period)?.label || period;
+      const dateRangeText = summaryData.dateRange
+        ? `${formatDateForExcel(summaryData.dateRange.startDate)} - ${formatDateForExcel(summaryData.dateRange.endDate)}`
+        : '-';
+      const summaryRows = [
+        ['Ciro', formatCurrencyForExcel(s.totalRevenue || 0)],
+        ['Maliyet', formatCurrencyForExcel(s.totalCost || 0)],
+        ['Gider', formatCurrencyForExcel(s.totalExpenses || 0)],
+        ['Net Kar', formatCurrencyForExcel(s.netProfit || 0)],
+        ['Nakit', formatCurrencyForExcel(paymentTotals.Nakit || 0)],
+        ['Kredi Kartı', formatCurrencyForExcel(paymentTotals['K.Kartı'] || 0)],
+        ['IBAN', formatCurrencyForExcel(paymentTotals.IBAN || 0)],
+        ['Borç', formatCurrencyForExcel(paymentTotals['Borç'] || 0)],
+        ['Kasa Durumu', formatCurrencyForExcel(s.currentCash || 0)],
+        ['Toplam Tahsilat', formatCurrencyForExcel(s.totalCollections || 0)],
+        ['Brüt Kâr', formatCurrencyForExcel(s.grossProfit || 0)],
+        ['Devir Borç Tahsilatı', formatCurrencyForExcel(s.manualDebtCollections || 0)],
+        ['Satılan Adet', s.totalProductsSold || 0],
+        ['Sipariş Sayısı', s.orderCount || 0],
+        ['Borç Sipariş Sayısı', s.debtOrderCount || 0]
+      ];
+      const paymentRows = Object.entries(paymentTotals).map(([method, amount]) => [
+        method,
+        formatCurrencyForExcel(amount || 0)
+      ]);
+      const expenseCategoryRows = (summaryData.breakdown?.topExpenseCategories || []).map((item) => [
+        item.category,
+        formatCurrencyForExcel(item.total || 0)
+      ]);
+      const productRows = (profitData?.costs?.byProduct || []).map((p, i) => [
+        i + 1, p.productName, p.quantity, formatCurrencyForExcel(p.revenue), formatCurrencyForExcel(p.cost), formatCurrencyForExcel(p.profit), `${p.margin}%`
+      ]);
+      const salesRows = allSales.map((p, i) => [
+        i + 1, p.productName, p.totalQuantity, formatCurrencyForExcel(p.totalRevenue), formatCurrencyForExcel(p.totalCost), formatCurrencyForExcel(p.profit)
+      ]);
+      exportSectionedExcelWithToast([
+        addFilterInfo(
+          { 'Rapor Periyodu': periodLabel, 'Tarih Aralığı': dateRangeText },
+          { title: 'FİLTRE BİLGİSİ', headers: ['Filtre', 'Değer'] }
+        ),
+        addSummarySection(summaryRows, { title: 'RAPOR ÖZETİ' }),
+        {
+          title: 'ÖDEME YÖNTEMLERİ',
+          headers: ['Ödeme Yöntemi', 'Toplam Tutar'],
+          rows: paymentRows
+        },
+        {
+          title: 'EN YÜKSEK GİDER KATEGORİLERİ',
+          headers: ['Kategori', 'Toplam Tutar'],
+          rows: expenseCategoryRows
+        },
+        { title: 'ÜRÜN KÂRLILIĞI', headers: ['#', 'Ürün', 'Adet', 'Gelir', 'Maliyet', 'Kâr', 'Marj'], rows: productRows },
+        { title: 'ÜRÜN SATIŞLARI', headers: ['#', 'Ürün', 'Adet', 'Gelir', 'Maliyet', 'Kâr'], rows: salesRows }
+      ], 'Raporlar', `rapor_${period}`, showToast);
+    } catch (err) {
+      showToast(getApiErrorMessage(err, 'Raporlar dışa aktarılamadı'), 'error');
+    }
   };
 
   const s = summaryData?.summary || {};
+  const paymentTotals = s.paymentMethodTotals || summaryData?.breakdown?.paymentMethods || {};
   const pagination = salesData.pagination;
 
   return (
@@ -160,14 +225,14 @@ const Reports = () => {
       ) : (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-            <StatCard title="Toplam Satış" value={s.totalRevenue} hint="Tahakkuk" icon={<TrendingUp size={18} />} color="sky" />
-            <StatCard title="Nakit Girişi" value={s.cashInflow} hint="Nakit satış + tahsilat" icon={<Wallet size={18} />} color="blue" />
-            <StatCard title="Toplam Gider" value={s.totalExpenses} icon={<CreditCard size={18} />} color="red" />
-            <StatCard title="Net Kâr" value={s.netProfit} icon={<Package size={18} />} color="emerald" />
-            <StatCard title="Toplam Maliyet" value={s.totalCost} icon={<Package size={18} />} color="cyan" />
-            <StatCard title="Tahsilatlar" value={s.totalCollections} icon={<Wallet size={18} />} color="green" />
-            <StatCard title="Toplu Satış Nakit" value={s.bulkCashSales} icon={<Wallet size={18} />} color="purple" />
-            <StatCard title="Toplu Satış Borç" value={s.bulkDebtSales} hint="Açık alacak" icon={<CreditCard size={18} />} color="orange" />
+            <StatCard title="Ciro" value={s.totalRevenue} hint="(Teslim edilen siparişler)" icon={<ShoppingCart size={18} />} color="sky" />
+            <StatCard title="Maliyet" value={s.totalCost} hint={`(Teslim edilen siparişler • ${s.totalProductsSold || 0} adet)`} icon={<DollarSign size={18} />} color="cyan" />
+            <StatCard title="Gider" value={s.totalExpenses} hint="(Dönem içinde eklenen giderler)" icon={<CreditCard size={18} />} color="red" />
+            <StatCard title="Net Kar" value={s.netProfit} hint="(Ciro - Maliyet - Gider + devir borç tahsilatı)" icon={<Tag size={18} />} color="emerald" />
+            <StatCard title="Nakit" value={paymentTotals.Nakit} hint="(Nakit siparişler + nakit tahsilatlar)" icon={<Wallet size={18} />} color="green" />
+            <StatCard title="Kredi Kartı" value={paymentTotals['K.Kartı']} hint="(Kredi kartı siparişler + tahsilatlar)" icon={<CreditCard size={18} />} color="purple" />
+            <StatCard title="IBAN" value={paymentTotals.IBAN} hint="(IBAN siparişler + tahsilatlar)" icon={<TrendingUp size={18} />} color="blue" />
+            <StatCard title="Borç" value={paymentTotals['Borç']} hint="(Teslim edilen borç siparişler)" icon={<Package size={18} />} color="orange" />
           </div>
 
           {/* Gelişmiş Görsel Grafik Analitikleri */}
@@ -195,7 +260,7 @@ const Reports = () => {
             <div className="bg-gray-800 rounded-xl border border-gray-700 p-5">
               <h2 className="text-lg font-bold mb-4">Ödeme Yöntemleri</h2>
               <div className="space-y-2">
-                {Object.entries(summaryData?.breakdown?.paymentMethods || {}).map(([method, amount]) => (
+                {Object.entries(paymentTotals).map(([method, amount]) => (
                   <div key={method} className="flex justify-between p-2 bg-gray-700/30 rounded-lg">
                     <span className="text-gray-300">{method}</span>
                     <span className="font-bold">{formatCurrencyForExcel(amount)}</span>

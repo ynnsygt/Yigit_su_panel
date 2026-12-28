@@ -89,7 +89,11 @@ const createMongoStore = ({ model, pollIntervalMs = 50 }) => ({
         let existing = await model.findOne({ key }).lean();
         if (existing?.expiresAt && new Date(existing.expiresAt).getTime() <= now) {
             const reclaimed = await model.findOneAndUpdate(
-                { _id: existing._id, status: existing.status },
+                {
+                    _id: existing._id,
+                    status: existing.status,
+                    expiresAt: existing.expiresAt
+                },
                 {
                     $set: {
                         status: 'pending',

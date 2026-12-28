@@ -1,10 +1,7 @@
-const {
-    getBulkSaleDeliveryEvents,
-    filterBulkSaleEventsByRange
-} = require('./bulkSaleHelpers');
 const { createHttpError } = require('./validation');
 
 const PAYMENT_METHODS = ['Nakit', 'K.Kartı', 'IBAN', 'Borç'];
+const COLLECTION_PAYMENT_METHODS = ['Nakit', 'K.Kartı', 'IBAN'];
 
 const normalizePaymentMethod = (method) => {
     const value = (method || '').toString().trim();
@@ -27,21 +24,31 @@ const requirePaymentMethod = (value, label = 'Ödeme yöntemi', fallback) => {
     return method;
 };
 
+const requireCollectionPaymentMethod = (value, label = 'Ödeme yöntemi', fallback) => {
+    const method = requirePaymentMethod(value, label, fallback);
+    if (!COLLECTION_PAYMENT_METHODS.includes(method)) {
+        throw createHttpError(400, `Tahsilat için geçersiz ${label}`);
+    }
+    return method;
+};
+
 const createPaymentTotals = () => Object.fromEntries(
     PAYMENT_METHODS.map((method) => [method, 0])
 );
 
 const calculatePaymentTotals = ({
     orders = [],
-    payments = [],
-    bulkSales = [],
-    bulkRange = null
+    payments = []
 } = {}) => {
     const totals = createPaymentTotals();
 
     orders.forEach((order) => {
         const method = normalizePaymentMethod(order?.paymentMethod);
         if (!PAYMENT_METHODS.includes(method)) return;
+        const isManualDebtOrder = method === 'Borç'
+            && Array.isArray(order?.items)
+            && order.items.length === 0;
+        if (isManualDebtOrder) return;
         totals[method] += Number(order?.totalAmount) || 0;
     });
 
@@ -51,27 +58,15 @@ const calculatePaymentTotals = ({
         totals[method] += Number(payment?.amount) || 0;
     });
 
-    bulkSales.forEach((bulkSale) => {
-        const method = normalizePaymentMethod(bulkSale?.paymentMethod);
-        if (!PAYMENT_METHODS.includes(method)) return;
-        const events = filterBulkSaleEventsByRange(
-            getBulkSaleDeliveryEvents(bulkSale),
-            bulkRange
-        );
-        const amount = events.reduce(
-            (sum, event) => sum + event.quantity * event.unitPrice,
-            0
-        );
-        totals[method] += amount;
-    });
-
     return totals;
 };
 
 module.exports = {
     PAYMENT_METHODS,
+    COLLECTION_PAYMENT_METHODS,
     normalizePaymentMethod,
     requirePaymentMethod,
+    requireCollectionPaymentMethod,
     createPaymentTotals,
     calculatePaymentTotals
 };

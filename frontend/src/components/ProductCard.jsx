@@ -4,8 +4,8 @@ import { Edit, Trash2, Save, X, AlertOctagon, TrendingUp } from 'lucide-react';
 const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste }) => {
   const [addAmount, setAddAmount] = useState('');
   const [isEditing, setIsEditing] = useState(false);
-  const [editData, setEditData] = useState({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice });
-  const getProductEditData = () => ({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice });
+  const [editData, setEditData] = useState({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice, stock: product.stock });
+  const getProductEditData = () => ({ name: product.name, unitPrice: product.unitPrice, salePrice: product.salePrice, stock: product.stock });
   const handleEditStart = () => { setEditData(getProductEditData()); setIsEditing(true); };
 
   const handleStockUpdate = async (e) => {
@@ -63,7 +63,14 @@ const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste 
             </div>
         </div>
         <div className="mb-2">
-            <div className="flex justify-between text-sm mb-1"><span className="text-gray-400 print:text-gray-600">Stok</span><span className={`font-bold ${product.stock < 20 ? "text-red-400" : "text-green-400"} print:text-black`}>{product.stock} Adet</span></div>
+            <div className="flex justify-between items-center text-sm mb-1">
+              <span className="text-gray-400 print:text-gray-600">Stok</span>
+              {isEditing ? (
+                <input type="number" min="0" className="bg-gray-700 border border-gray-600 text-white rounded p-1 w-20 text-right text-sm" value={editData.stock} onChange={(e) => setEditData({...editData, stock: e.target.value})} />
+              ) : (
+                <span className={`font-bold ${product.stock < 20 ? "text-red-400" : "text-green-400"} print:text-black`}>{product.stock} Adet</span>
+              )}
+            </div>
             <div className="w-full bg-gray-700 rounded-full h-1.5 print:bg-gray-200"><div className={`h-1.5 rounded-full no-print ${product.stock < 20 ? 'bg-red-500' : 'bg-green-500'}`} style={{ width: `${Math.min(product.stock, 100)}%` }}></div></div>
         </div>
       </div>

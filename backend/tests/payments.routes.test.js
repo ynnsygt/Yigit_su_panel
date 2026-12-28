@@ -13,7 +13,8 @@ const chainable = (data) => ({
 const createHarness = ({
   debtOrders = [],
   paymentsList = [],
-  existingPayment = null
+  existingPayment = null,
+  orderLookup = null
 } = {}) => {
   const createdPayments = [];
   const savedPayment = existingPayment ? { ...existingPayment } : null;
@@ -40,18 +41,23 @@ const createHarness = ({
     Object.assign(savedPayment, update);
     return savedPayment;
   };
+  Payment.findByIdAndDelete = async (id) => {
+    if (!savedPayment || String(savedPayment._id) !== String(id)) return null;
+    return savedPayment;
+  };
 
-  const Order = { find: () => chainable(debtOrders) };
-  const BulkSale = { find: () => chainable([]) };
+  const Order = {
+    find: () => chainable(debtOrders),
+    findById: async (id) => (orderLookup && String(orderLookup._id) === String(id) ? orderLookup : null)
+  };
 
-  return { Payment, Order, BulkSale, createdPayments };
+  return { Payment, Order, createdPayments };
 };
 
 const withServer = async (harness, run) => {
   const router = paymentsRoutes({
     Payment: harness.Payment,
-    Order: harness.Order,
-    BulkSale: harness.BulkSale
+    Order: harness.Order
   });
   const server = await startTestServer('/api/payments', router);
   try {
@@ -143,33 +149,66 @@ test('POST /api/payments creates a payment within the remaining debt', async () 
   });
 });
 
-test('POST /api/payments collects bulk sale debt', async () => {
-  const PaymentsHarness = createHarness({
-    paymentsList: []
-  });
-  const bulkSales = [{
-    customer: { _id: customerId, name: 'Ali' },
-    paymentMethod: 'Borç',
-    items: [{ product: { _id: 'p1', name: 'Su' }, quantity: 5, delivered: 3, unitPrice: 20 }]
-  }];
-  PaymentsHarness.BulkSale.find = () => chainable(bulkSales);
-
-  await withServer(PaymentsHarness, async (baseUrl) => {
-    const overRes = await fetch(`${baseUrl}/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customerId, amount: 61, method: 'Nakit' })
-    });
-    assert.equal(overRes.status, 400);
-
+test('POST /api/payments rejects Borç as collection method', async () => {
+  const harness = createHarness({ debtOrders: [debtOrder(100)] });
+  await withServer(harness, async (baseUrl) => {
     const res = await fetch(`${baseUrl}/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customerId, amount: 60, method: 'Nakit' })
+      body: JSON.stringify({ customerId, amount: 10, method: 'Borç' })
     });
     const body = await res.json();
-    assert.equal(res.status, 201);
-    assert.equal(body.amount, 60);
+
+    assert.equal(res.status, 400);
+    assert.match(body.error, /Geçersiz/);
+    assert.equal(harness.createdPayments.length, 0);
+  });
+});
+
+test('POST /api/payments rejects an order belonging to another customer', async () => {
+  const orderId = '507f1f77bcf86cd799439013';
+  const harness = createHarness({
+    debtOrders: [debtOrder(100)],
+    orderLookup: { _id: orderId, customerId: '507f1f77bcf86cd799439099' }
+  });
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId, amount: 10, method: 'Nakit', orderId })
+    });
+    const body = await res.json();
+
+    assert.equal(res.status, 400);
+    assert.match(body.error, /ait değil/);
+    assert.equal(harness.createdPayments.length, 0);
+  });
+});
+
+test('PUT and DELETE reject written-off payments', async () => {
+  const existingPayment = {
+    _id: paymentId,
+    customerId,
+    amount: 40,
+    method: 'Nakit',
+    writtenOff: true
+  };
+  const harness = createHarness({
+    debtOrders: [debtOrder(100)],
+    paymentsList: [existingPayment],
+    existingPayment
+  });
+  await withServer(harness, async (baseUrl) => {
+    const putRes = await fetch(`${baseUrl}/${paymentId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 10 })
+    });
+    assert.equal(putRes.status, 400);
+    assert.equal(existingPayment.amount, 40);
+
+    const deleteRes = await fetch(`${baseUrl}/${paymentId}`, { method: 'DELETE' });
+    assert.equal(deleteRes.status, 400);
   });
 });
 

@@ -9,8 +9,7 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const BulkSale = require('./models/BulkSale');
-const { createBackupDocument } = require('./utils/backupHelpers');
+const { createBackupDocument, verifyBackupDocument } = require('./utils/backupHelpers');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
@@ -43,8 +42,7 @@ async function backupDatabase() {
             customers: Customer,
             orders: Order,
             payments: Payment,
-            expenses: Expense,
-            bulkSales: BulkSale
+            expenses: Expense
         };
 
         const collectionData = {};
@@ -60,7 +58,19 @@ async function backupDatabase() {
             collections: collectionData
         });
 
-        await fs.promises.writeFile(backupFile, JSON.stringify(backup, null, 2), 'utf8');
+        const tempFile = `${backupFile}.tmp`;
+        try {
+            await fs.promises.writeFile(tempFile, JSON.stringify(backup, null, 2), { encoding: 'utf8', mode: 0o600 });
+            const readBack = JSON.parse(await fs.promises.readFile(tempFile, 'utf8'));
+            const verification = verifyBackupDocument(readBack);
+            if (!verification.valid) {
+                throw new Error(`Yedek doğrulaması başarısız: ${verification.errors.join('; ')}`);
+            }
+            await fs.promises.rename(tempFile, backupFile);
+        } catch (err) {
+            await fs.promises.unlink(tempFile).catch(() => {});
+            throw err;
+        }
 
         const fileSize = ((await fs.promises.stat(backupFile)).size / 1024).toFixed(2);
         console.log(`\n💾 Yedekleme dosyası: ${backupFile}`);

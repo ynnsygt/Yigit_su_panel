@@ -75,12 +75,32 @@ const optionalString = (value, label) => {
     return value;
 };
 
+const DATE_TIME_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
+
 const optionalDate = (value, label) => {
     if (value === undefined || value === null || value === '') return undefined;
-    if (!isValidDateString(value)) {
+    if (typeof value !== 'string') {
         throw createHttpError(400, `Geçersiz ${label}`);
     }
-    return parseLocalDate(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        if (!isValidDateString(value)) {
+            throw createHttpError(400, `Geçersiz ${label}`);
+        }
+        return parseLocalDate(value);
+    }
+    const match = DATE_TIME_PATTERN.exec(value);
+    if (!match || !isValidDateString(match[1])) {
+        throw createHttpError(400, `Geçersiz ${label}`);
+    }
+    const hours = Number(match[2]);
+    const minutes = Number(match[3]);
+    const seconds = match[4] === undefined ? 0 : Number(match[4]);
+    if (hours > 23 || minutes > 59 || seconds > 59) {
+        throw createHttpError(400, `Geçersiz ${label}`);
+    }
+    const date = parseLocalDate(match[1]);
+    date.setHours(hours, minutes, seconds, 0);
+    return date;
 };
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

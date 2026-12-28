@@ -44,9 +44,29 @@ test('apiKeyAuth protects routes but keeps health and preflight public', async (
   }
 });
 
-test('apiKeyAuth allows requests when no API key is configured', async () => {
+test('apiKeyAuth fails closed when no API key is configured', async () => {
   const router = express.Router();
   router.use(apiKeyAuth({}));
+  router.get('/secure', (req, res) => res.json({ ok: true }));
+  router.get('/health', (req, res) => res.json({ ok: true }));
+
+  const server = await startTestServer('/api', router);
+  try {
+    const res = await fetch(`${server.baseUrl}/secure`);
+    const body = await res.json();
+    assert.equal(res.status, 503);
+    assert.equal(body.code, 'CONFIG_ERROR');
+
+    const health = await fetch(`${server.baseUrl}/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    await server.close();
+  }
+});
+
+test('apiKeyAuth allows missing API key only when explicitly opted in for development', async () => {
+  const router = express.Router();
+  router.use(apiKeyAuth({ allowMissingKey: true }));
   router.get('/secure', (req, res) => res.json({ ok: true }));
 
   const server = await startTestServer('/api', router);

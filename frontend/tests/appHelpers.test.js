@@ -59,6 +59,10 @@ test('searchItems filters items by the requested fields', () => {
 
 test('formatters format dates and currency for Excel', () => {
   assert.equal(formatDateForExcel(new Date(2026, 0, 15)), '15.01.2026');
+  assert.equal(formatDateForExcel('gecersiz-tarih'), '');
   assert.equal(formatCurrencyForExcel(null), '0 ₺');
+  assert.equal(formatCurrencyForExcel(undefined), '0 ₺');
+  assert.equal(formatCurrencyForExcel('abc'), '0 ₺');
   assert.match(formatCurrencyForExcel(1234.5), /1\.234,5\s₺/);
+  assert.match(formatCurrencyForExcel('1234.5'), /1\.234,5\s₺/);
 });

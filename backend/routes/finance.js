@@ -2,16 +2,12 @@ const express = require('express');
 const {
     calculateFinanceStats
 } = require('../utils/financeHelpers');
-const {
-    getBulkSaleDeliveryEvents,
-    filterBulkSaleEventsByRange
-} = require('../utils/bulkSaleHelpers');
 const { normalizePaymentMethod } = require('../utils/paymentMethods');
 const { filterDebtOrders } = require('../utils/debtHelpers');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
 
-module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
+module.exports = ({ Order, Payment, Expense, Product }) => {
     const router = express.Router();
 
     router.get('/stats', async (req, res, next) => {
@@ -19,34 +15,28 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             const { startDate, endDate, category } = req.query;
             const range = getQueryDateRange(startDate, endDate);
             const dateFilter = range ? range.dateFilter : {};
-            const bulkRange = range ? { start: range.start, end: range.end } : null;
 
-            const [orders, payments, expenses, products, bulkSales] = await Promise.all([
+            const [orders, payments, expenses, products] = await Promise.all([
                 Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean(),
                 Payment.find({ ...dateFilter, writtenOff: { $ne: true } }).lean(),
                 Expense.find(dateFilter).lean(),
-                Product.find().lean(),
-                BulkSale.find().lean()
+                Product.find().lean()
             ]);
 
-            const [debtOrders, debtPayments, debtBulkSales] = range
+            const [debtOrders, debtPayments] = range
                 ? await Promise.all([
                     Order.find({ status: 'Teslim Edildi' }).lean().then(filterDebtOrders),
-                    Payment.find({ writtenOff: { $ne: true } }).lean(),
-                    BulkSale.find().lean()
+                    Payment.find({ writtenOff: { $ne: true } }).lean()
                 ])
-                : [filterDebtOrders(orders), payments, bulkSales];
+                : [filterDebtOrders(orders), payments];
 
             const stats = calculateFinanceStats({
                 orders,
                 payments,
                 expenses,
-                bulkSales,
                 products,
-                bulkRange,
                 debtOrders,
-                debtPayments,
-                debtBulkSales
+                debtPayments
             });
 
             const {
@@ -54,8 +44,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
                 grossSales,
                 cashInflow,
                 debtSales,
-                bulkCashSales,
-                bulkDebtSales,
+                paymentMethodTotals,
                 totalExpense,
                 totalOutstandingDebt,
                 netProfit,
@@ -66,8 +55,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
                 totalQuantity,
                 directSales,
                 collections,
-                bulkSalesIncome,
-                cancelledBulkSales
+                manualDebtCollections
             } = stats;
 
             let transactions = [
@@ -107,24 +95,7 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
                     method: p.method,
                     sourceType: 'payment',
                     sourceId: p._id
-                })),
-                ...(bulkSales || []).flatMap(bs => {
-                    const events = filterBulkSaleEventsByRange(
-                        getBulkSaleDeliveryEvents(bs),
-                        bulkRange
-                    );
-                    const isDebtSale = normalizePaymentMethod(bs.paymentMethod) === 'Borç';
-                    return events.map(event => ({
-                        type: isDebtSale ? 'Borç Kaydı' : 'Gelir',
-                        category: isDebtSale ? 'Toplu Satış Borçları' : 'Toplu Satış Geliri',
-                        date: event.date,
-                        amount: event.quantity * event.unitPrice,
-                        desc: `Toplu Satış - ${event.productName} (${bs.customer?.name || 'Müşteri'})`,
-                        method: bs.paymentMethod || '-',
-                        sourceType: 'bulk-sale',
-                        sourceId: bs._id
-                    }));
-                }).filter(t => t.amount !== 0)
+                }))
             ];
 
             let filteredTotal = 0;
@@ -140,25 +111,22 @@ module.exports = ({ Order, Payment, Expense, Product, BulkSale }) => {
             const response = {
                 totalSales,
                 grossSales,
-                dashboardTotalSales: grossSales,
                 cashInflow,
                 directSales,
                 debtSales,
+                paymentMethodTotals,
                 collections,
-                bulkSalesIncome,
-                bulkCashSales,
-                bulkDebtSales,
                 totalExpense,
                 totalOutstandingDebt,
                 netProfit,
                 grossProfit,
+                manualDebtCollections,
                 currentCash,
                 transactions,
                 filteredTotal,
                 totalCost,
                 unitCost,
-                totalQuantity,
-                cancelledBulkSales
+                totalQuantity
             };
             res.json(response);
         } catch (err) {

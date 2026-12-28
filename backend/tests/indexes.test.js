@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const Order = require('../models/Order');
 const Payment = require('../models/Payment');
 const Expense = require('../models/Expense');
-const BulkSale = require('../models/BulkSale');
 const Customer = require('../models/Customer');
 const Product = require('../models/Product');
 const IdempotencyKey = require('../models/IdempotencyKey');
@@ -22,9 +21,6 @@ test('operational query patterns have database indexes', () => {
     assert.ok(hasIndex(Payment, { customerId: 1, date: -1 }));
     assert.ok(hasIndex(Payment, { writtenOff: 1, customerId: 1 }));
     assert.ok(hasIndex(Expense, { date: -1 }));
-    assert.ok(hasIndex(BulkSale, { isCancelled: 1, createdAt: -1 }));
-    assert.ok(hasIndex(BulkSale, { 'customer._id': 1 }));
-    assert.ok(hasIndex(BulkSale, { 'deliveries.date': -1 }));
     assert.ok(hasIndex(Customer, { name: 1 }));
     assert.ok(hasIndex(Customer, { phone: 1 }));
     assert.ok(hasIndex(Product, { name: 1 }));

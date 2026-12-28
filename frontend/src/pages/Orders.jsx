@@ -7,16 +7,20 @@ import {
   RotateCcw, ChevronRight, Tag, Banknote, Filter
 } from 'lucide-react';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import { useServerClock } from '../hooks/useServerClock';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString, getLocalDayRange, getServerDayRange } from '../utils/appHelpers';
-import { getBulkSaleDeliveryEvents, filterBulkSaleEventsByRange } from '../utils/bulkSaleHelpers';
+import { getLocalDateString } from '../utils/appHelpers';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
+
+const getTimePart = (date) => [date.getHours(), date.getMinutes(), date.getSeconds()]
+  .map((value) => String(value).padStart(2, '0'))
+  .join(':');
 
 const Orders = () => {
   const navigate = useNavigate();
@@ -26,8 +30,7 @@ const Orders = () => {
     setStartDate,
     endDate,
     setEndDate,
-    serverDate,
-    serverTimezoneOffsetMinutes
+    serverDate
   } = useServerClock();
   const { toast, show: showToastMessage, close: closeToast } = useToast();
   const {
@@ -39,7 +42,6 @@ const Orders = () => {
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
-  const [bulkSales, setBulkSales] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -47,6 +49,9 @@ const Orders = () => {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [editingOrderId, setEditingOrderId] = useState(null);
+  const [editingIsDelivered, setEditingIsDelivered] = useState(false);
+  const [editingPaymentMethod, setEditingPaymentMethod] = useState('-');
+  const [editingTimePart, setEditingTimePart] = useState('');
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersLimit] = useState(50);
   const [ordersHasMore, setOrdersHasMore] = useState(true);
@@ -64,27 +69,30 @@ const Orders = () => {
   const [customPrice, setCustomPrice] = useState(''); 
   const [isPriceFromHistory, setIsPriceFromHistory] = useState(false);
   const debouncedCustomerSearch = useDebouncedValue(customerSearch, 300);
+  const nextOrdersRequest = useLatestRequest();
+  const nextCustomerSearchRequest = useLatestRequest();
+  const nextLastOrderRequest = useLatestRequest();
 
   const fetchData = useCallback(async (page = 1, append = false) => {
     if (!isReady) return;
+    const isLatest = nextOrdersRequest();
     setIsLoading(true);
     setLoadError('');
     try {
-      const [ordRes, prodRes, custRes, bulkRes] = await Promise.all([
+      const [ordRes, prodRes, custRes] = await Promise.all([
         axios.get(`${API_URL}/api/orders`, {
           params: { page, limit: ordersLimit, startDate, endDate }
         }),
         axios.get(`${API_URL}/api/products`),
-        axios.get(`${API_URL}/api/customers`),
-        axios.get(`${API_URL}/api/bulk-sales`)
+        axios.get(`${API_URL}/api/customers`)
       ]);
+      if (!isLatest()) return;
       const orderPayload = ordRes.data;
       const orderList = Array.isArray(orderPayload) ? orderPayload : (orderPayload.data || []);
       const pagination = Array.isArray(orderPayload) ? null : orderPayload.pagination;
       setOrders(prev => (append ? [...prev, ...orderList] : orderList));
       setProducts(prodRes.data);
       setCustomers(custRes.data);
-      setBulkSales(bulkRes.data || []);
       if (pagination) {
         setOrdersPage(pagination.page);
         setOrdersHasMore(pagination.page < pagination.totalPages);
@@ -93,10 +101,13 @@ const Orders = () => {
         setOrdersHasMore(orderList.length >= ordersLimit);
       }
     } catch (err) {
+      if (!isLatest()) return;
       console.error(err);
       setLoadError(getApiErrorMessage(err, 'Siparişler yüklenemedi'));
-    } finally { setIsLoading(false); }
-  }, [isReady, startDate, endDate, ordersLimit]);
+    } finally {
+      if (isLatest()) setIsLoading(false);
+    }
+  }, [isReady, startDate, endDate, ordersLimit, nextOrdersRequest]);
 
   useEffect(() => {
     if (!isReady) return;
@@ -106,86 +117,90 @@ const Orders = () => {
   const activeOrders = orders.filter(o => o.status !== 'Teslim Edildi');
   const completedOrders = orders.filter(o => o.status === 'Teslim Edildi');
 
-  const bulkRange = serverTimezoneOffsetMinutes === null
-    ? getLocalDayRange(startDate, endDate)
-    : getServerDayRange(startDate, endDate, serverTimezoneOffsetMinutes);
+  const handleExportOrdersToExcel = async () => {
+    try {
+      const ordersRes = await axios.get(`${API_URL}/api/orders`, {
+        params: { startDate, endDate }
+      });
+      const allOrders = Array.isArray(ordersRes.data) ? ordersRes.data : (ordersRes.data.data || []);
+      const exportActiveOrders = allOrders.filter(o => o.status !== 'Teslim Edildi');
+      const exportCompletedOrders = allOrders
+        .filter(o => o.status === 'Teslim Edildi')
+        .sort((a, b) => new Date(b.date) - new Date(a.date));
 
-  const completedBulkSales = (bulkSales || []).flatMap((bs) => {
-    const events = filterBulkSaleEventsByRange(
-      getBulkSaleDeliveryEvents(bs),
-      bulkRange
-    );
+      const orderItemsText = (items) => (items || [])
+        .map(item => `${item.quantity}x ${item.productName}${item.price !== undefined ? ` (${formatCurrencyForExcel(item.price)})` : ''}`)
+        .join(', ');
 
-    return events
-      .filter((event) => event.quantity > 0)
-      .map((event, index) => ({
-        _id: `bulk-${bs._id}-${index}-${new Date(event.date).getTime()}`,
-        customerName: bs.customer?.name || 'Müşteri',
-        items: [{
-          productName: event.productName || 'Ürün',
-          quantity: event.quantity
-        }],
-        totalAmount: event.quantity * event.unitPrice,
-        paymentMethod: bs.paymentMethod || '-',
-        date: event.date,
-        isBulkSale: true
-      }));
-  });
-
-  const completedOrdersWithBulk = [...completedOrders, ...completedBulkSales]
-    .sort((a, b) => new Date(b.date) - new Date(a.date));
-
-  const handleExportOrdersToExcel = () => {
-    const activeRows = activeOrders.map((o, index) => ([
-      index + 1,
-      o.customerName,
-      (o.items || []).map(item => `${item.quantity}x ${item.productName}`).join(', '),
-      formatCurrencyForExcel(o.totalAmount || 0),
-      o.paymentMethod || '-',
-      formatDateForExcel(o.date)
-    ]));
-
-    const completedRows = completedOrdersWithBulk.map((o, index) => ([
+      const activeRows = exportActiveOrders.map((o, index) => ([
         index + 1,
         o.customerName,
-        (o.items || []).map(item => `${item.quantity}x ${item.productName}`).join(', '),
+        orderItemsText(o.items),
         formatCurrencyForExcel(o.totalAmount || 0),
         o.paymentMethod || '-',
         formatDateForExcel(o.date),
-        o.isBulkSale ? 'Toplu Satış' : 'Sipariş'
+        new Date(o.date).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
       ]));
 
-      const totalAmount = [...activeOrders, ...completedOrdersWithBulk]
-        .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+      const completedRows = exportCompletedOrders.map((o, index) => ([
+        index + 1,
+        o.customerName,
+        (o.items || []).length > 0 ? (o.items || []).map(item => `${item.quantity}x ${item.productName}`).join(', ') : (o.note || 'Manuel Borç'),
+        formatCurrencyForExcel(o.totalAmount || 0),
+        o.paymentMethod || '-',
+        formatDateForExcel(o.date),
+        new Date(o.date).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+        (o.items || []).length === 0 ? 'Manuel Borç' : 'Sipariş'
+      ]));
 
-    const summaryRows = [
-      ['Tarih Aralığı', `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}`],
-      ['Toplam Sipariş', activeOrders.length + completedOrdersWithBulk.length],
-      ['Aktif Sipariş', activeOrders.length],
-      ['Tamamlanan Sipariş', completedOrdersWithBulk.length],
-      ['Toplu Satış (Teslim)', completedBulkSales.length],
-      ['Toplam Tutar', formatCurrencyForExcel(totalAmount)]
-    ];
+      const activeTotal = exportActiveOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+      const completedTotal = exportCompletedOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+      const totalAmount = activeTotal + completedTotal;
+      const paymentRows = ['Nakit', 'K.Kartı', 'IBAN', 'Borç'].map((method, index) => [
+        index + 1,
+        method,
+        formatCurrencyForExcel(exportCompletedOrders
+          .filter(o => o.paymentMethod === method)
+          .reduce((sum, o) => sum + (o.totalAmount || 0), 0))
+      ]);
 
-    const sections = [
-      addFilterInfo(
-        { 'Tarih Aralığı': `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}` },
-        { title: 'TARİH ARALIĞI', headers: ['Bilgi', 'Değer'] }
-      ),
-      {
-        title: 'AKTİF SİPARİŞLER (HAZIRLANAN)',
-        headers: ['Sıra', 'Müşteri', 'İçerik', 'Tutar', 'Ödeme', 'Tarih'],
-        rows: activeRows.length > 0 ? activeRows : [['Veri yok', '', '', '', '', '']]
-      },
-      {
-        title: 'TESLİM EDİLEN SİPARİŞLER',
-        headers: ['Sıra', 'Müşteri', 'İçerik', 'Tutar', 'Ödeme', 'Tarih', 'Kaynak'],
-        rows: completedRows.length > 0 ? completedRows : [['Veri yok', '', '', '', '', '', '']]
-      },
-      addSummarySection(summaryRows)
-    ];
+      const summaryRows = [
+        ['Tarih Aralığı', `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}`],
+        ['Toplam Sipariş', exportActiveOrders.length + exportCompletedOrders.length],
+        ['Aktif Sipariş', exportActiveOrders.length],
+        ['Aktif Sipariş Tutarı', formatCurrencyForExcel(activeTotal)],
+        ['Tamamlanan Sipariş', exportCompletedOrders.length],
+        ['Tamamlanan Sipariş Tutarı', formatCurrencyForExcel(completedTotal)],
+        ['Toplam Tutar', formatCurrencyForExcel(totalAmount)]
+      ];
 
-    exportSectionedExcelWithToast(sections, 'Siparişler', 'siparisler', showToastMessage);
+      const sections = [
+        addFilterInfo(
+          { 'Tarih Aralığı': `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}` },
+          { title: 'TARİH ARALIĞI', headers: ['Bilgi', 'Değer'] }
+        ),
+        addSummarySection(summaryRows, { title: 'SİPARİŞ ÖZETİ' }),
+        {
+          title: 'AKTİF SİPARİŞLER (HAZIRLANAN)',
+          headers: ['Sıra', 'Müşteri', 'İçerik', 'Tutar', 'Ödeme', 'Tarih', 'Saat'],
+          rows: activeRows.length > 0 ? activeRows : [['Veri yok', '', '', '', '', '', '']]
+        },
+        {
+          title: 'TESLİM EDİLEN SİPARİŞLER',
+          headers: ['Sıra', 'Müşteri', 'İçerik', 'Tutar', 'Ödeme', 'Tarih', 'Saat', 'Kaynak'],
+          rows: completedRows.length > 0 ? completedRows : [['Veri yok', '', '', '', '', '', '', '']]
+        },
+        {
+          title: 'TESLİM EDİLEN ÖDEME YÖNTEMLERİ',
+          headers: ['Sıra', 'Ödeme Yöntemi', 'Toplam Tutar'],
+          rows: paymentRows
+        }
+      ];
+
+      exportSectionedExcelWithToast(sections, 'Siparişler', 'siparisler', showToastMessage);
+    } catch (err) {
+      showToastMessage(getApiErrorMessage(err, 'Siparişler dışa aktarılamadı'), 'error');
+    }
   };
 
   useEffect(() => {
@@ -208,6 +223,7 @@ const Orders = () => {
   }, [selectedProduct, products, lastOrderSuggestion]);
 
   useEffect(() => {
+    const isLatest = nextCustomerSearchRequest();
     const searchCustomers = async () => {
       if (!debouncedCustomerSearch) {
         setFilteredCustomerSearch([]);
@@ -215,16 +231,18 @@ const Orders = () => {
       }
       try {
         const res = await axios.get(`${API_URL}/api/customers`, { params: { search: debouncedCustomerSearch } });
+        if (!isLatest()) return;
         const term = debouncedCustomerSearch.toLowerCase();
         setFilteredCustomerSearch(
           res.data.filter(c => (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term))
         );
       } catch (err) {
+        if (!isLatest()) return;
         console.error(err);
       }
     };
     searchCustomers();
-  }, [debouncedCustomerSearch]);
+  }, [debouncedCustomerSearch, nextCustomerSearchRequest]);
 
   const handleSearchKeyDown = (e) => {
     if (!showCustomerResults) return;
@@ -235,8 +253,17 @@ const Orders = () => {
   };
 
   const selectCustomer = async (customer) => {
+    const isLatest = nextLastOrderRequest();
     setSelectedCustomer(customer._id); setCustomerSearch(customer.name); setShowCustomerResults(false); setHighlightedIndex(-1);
-    try { const res = await axios.get(`${API_URL}/api/orders/last/${customer._id}`); setLastOrderSuggestion(res.data || null); } catch (err) { console.error(err); }
+    setLastOrderSuggestion(null);
+    try {
+      const res = await axios.get(`${API_URL}/api/orders/last/${customer._id}`);
+      if (!isLatest()) return;
+      setLastOrderSuggestion(res.data || null);
+    } catch (err) {
+      if (!isLatest()) return;
+      console.error(err);
+    }
   };
 
   const applyLastOrder = () => {
@@ -256,7 +283,7 @@ const Orders = () => {
   const removeFromCart = (index) => { const newCart = [...cart]; newCart.splice(index, 1); setCart(newCart); };
   const calculateTotal = () => cart.reduce((acc, item) => acc + item.total, 0);
 
-  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setHighlightedIndex(-1); };
+  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setLastOrderSuggestion(null); setEditingOrderId(null); setEditingIsDelivered(false); setEditingPaymentMethod('-'); setEditingTimePart(''); setHighlightedIndex(-1); };
 
   const handleSaveOrder = async () => {
     if (isSubmitting) return;
@@ -265,7 +292,8 @@ const Orders = () => {
     const customerDetails = customers.find(c => c._id === selectedCustomer);
     if (!customerDetails) { showToastMessage("Müşteri bulunamadı.", "error"); return; }
     const orderPayload = { customerName: customerDetails.name, customerId: customerDetails._id, items: cart, totalAmount: calculateTotal() };
-    if (orderDate) orderPayload.date = orderDate;
+    if (orderDate) orderPayload.date = `${orderDate}T${editingTimePart || getTimePart(new Date())}`;
+    if (editingOrderId && editingIsDelivered) orderPayload.paymentMethod = editingPaymentMethod;
     setIsSubmitting(true);
     try {
       if (editingOrderId) {
@@ -290,7 +318,11 @@ const Orders = () => {
       setSelectedCustomer(order.customerId); setCustomerSearch(order.customerName);
       setOrderDate(order.date ? getLocalDateString(new Date(order.date)) : '');
       const loadedCart = order.items.map(item => ({ ...item, total: item.price * item.quantity }));
-      setCart(loadedCart); setEditingOrderId(order._id); setShowModal(true);
+      setCart(loadedCart); setEditingOrderId(order._id);
+      setEditingIsDelivered(order.status === 'Teslim Edildi');
+      setEditingPaymentMethod(order.paymentMethod || '-');
+      setEditingTimePart(order.date ? getTimePart(new Date(order.date)) : '');
+      setShowModal(true);
   };
 
   const requestDeleteOrder = (id) => { 
@@ -356,7 +388,10 @@ const Orders = () => {
       <ConfirmationModal isOpen={deleteModal.show} message="Bu siparişi silmek istediğinize emin misiniz?" onConfirm={() => confirmDeleteOrderAction(confirmDeleteOrder)} onCancel={cancelDeleteOrder}/>
       
       <div className="flex justify-between items-center mb-8 no-print">
-        <div><h1 className="text-3xl font-bold">Sipariş Yönetimi</h1></div>
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold">Sipariş Yönetimi</h1>
+          <button onClick={() => { setOrderDate(serverDate || getLocalDateString()); setShowModal(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg flex items-center gap-2 shadow-lg font-bold"><Plus size={24} /> Sipariş Gir</button>
+        </div>
         <div className="flex gap-2">
           <button onClick={handleExportOrdersToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium"><FileDown size={20}/> Excel İndir</button>
           <div className="flex items-center gap-2 bg-gray-800 p-1.5 rounded-lg border border-gray-700">
@@ -364,7 +399,6 @@ const Orders = () => {
             <span className="text-gray-400">-</span>
             <input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600" value={endDate} onChange={(e)=>setEndDate(e.target.value)} />
           </div>
-          <button onClick={() => { setOrderDate(serverDate || getLocalDateString()); setShowModal(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg flex items-center gap-2 shadow-lg font-bold"><Plus size={24} /> Sipariş Gir</button>
         </div>
       </div>
 
@@ -409,14 +443,14 @@ const Orders = () => {
           <CheckCircle className="no-print"/>
           Teslim Edilen Geçmiş Siparişler
           <span className="ml-2 text-base font-semibold text-green-300 print:text-black">
-            ( {completedOrdersWithBulk.length} )
+            ( {completedOrders.length} )
           </span>
         </h2>
         <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-hidden opacity-80 hover:opacity-100 transition-opacity print:bg-white print:opacity-100 print:border-none print:shadow-none">
             <table className="w-full text-left border-collapse print:border print:border-black">
-                <thead><tr className="bg-gray-900 text-gray-400 text-sm uppercase print:bg-gray-200 print:text-black print:border-b print:border-black"><th className="p-4 print:p-2 print:border-r print:border-black">Müşteri</th><th className="p-4 print:p-2 print:border-r print:border-black">İçerik</th><th className="p-4 print:p-2 print:border-r print:border-black">Tutar</th><th className="p-4 print:p-2 print:border-r print:border-black">Ödeme</th><th className="p-4 print:p-2">Tarih</th></tr></thead>
+                <thead><tr className="bg-gray-900 text-gray-400 text-sm uppercase print:bg-gray-200 print:text-black print:border-b print:border-black"><th className="p-4 print:p-2 print:border-r print:border-black">Müşteri</th><th className="p-4 print:p-2 print:border-r print:border-black">İçerik</th><th className="p-4 print:p-2 print:border-r print:border-black">Tutar</th><th className="p-4 print:p-2 print:border-r print:border-black">Ödeme</th><th className="p-4 print:p-2">Tarih</th><th className="p-4 text-right no-print">İşlemler</th></tr></thead>
                 <tbody className="divide-y divide-gray-700 print:divide-black">
-                    {completedOrdersWithBulk.length === 0 ? <tr><td colSpan="5" className="p-6 text-center text-gray-500 print:text-black">Bu aralıkta geçmiş sipariş yok.</td></tr> : completedOrdersWithBulk.map((order) => (
+                    {completedOrders.length === 0 ? <tr><td colSpan="6" className="p-6 text-center text-gray-500 print:text-black">Bu aralıkta geçmiş sipariş yok.</td></tr> : completedOrders.map((order) => (
                       <tr key={order._id} className="hover:bg-gray-750 print:hover:bg-transparent">
                         <td className="p-4 font-bold print:text-black print:p-2">{order.customerName}</td>
                         <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{order.items.length > 0 ? order.items.map((item, i) => <div key={i}>{item.quantity}x {item.productName}</div>) : <span className="italic text-gray-500">{order.note || 'Manuel Borç'}</span>}</td>
@@ -425,6 +459,11 @@ const Orders = () => {
                             </td>
                         <td className={`p-4 ${getPaymentColor(order.paymentMethod)} print:text-black print:p-2`}>{order.paymentMethod}</td>
                         <td className="p-4 text-gray-500 text-sm print:text-black print:p-2">{new Date(order.date).toLocaleDateString()} {new Date(order.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</td>
+                        <td className="p-4 text-right no-print">
+                          {order.items?.length > 0 && (
+                            <button onClick={() => handleEditOrder(order)} title="Siparişi Düzenle" className="bg-yellow-600 hover:bg-yellow-700 p-2 rounded inline-flex items-center justify-center"><Edit size={16}/></button>
+                          )}
+                        </td>
                       </tr>
                     ))}
                 </tbody>
@@ -461,6 +500,18 @@ const Orders = () => {
                         <label className="text-sm text-gray-400 mb-1 block">Sipariş Tarihi (Opsiyonel)</label>
                         <input type="date" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
                     </div>
+                    {editingOrderId && editingIsDelivered && (
+                        <div>
+                            <label className="text-sm text-gray-400 mb-1 block">Ödeme Yöntemi</label>
+                            <select className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={editingPaymentMethod} onChange={(e) => setEditingPaymentMethod(e.target.value)}>
+                                <option value="-">Seçiniz...</option>
+                                <option value="Nakit">Nakit</option>
+                                <option value="K.Kartı">K.Kartı</option>
+                                <option value="IBAN">IBAN</option>
+                                <option value="Borç">Borç</option>
+                            </select>
+                        </div>
+                    )}
                     {lastOrderSuggestion && (
                         <div className="bg-purple-900/40 border border-purple-500/50 p-4 rounded-lg animate-fade-in-down">
                             <div className="flex justify-between items-center mb-3">
@@ -481,7 +532,7 @@ const Orders = () => {
                         <div className="flex-1"><label className="text-sm text-gray-400 mb-1 block">Adet</label><input type="number" min="1" placeholder="Adet" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={quantity} onChange={(e) => setQuantity(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
                         <div className="flex-1 relative"><label className="text-sm text-gray-400 mb-1 flex justify-between items-center">Birim Fiyat (TL) {isPriceFromHistory && <span className="text-[10px] text-green-400 flex items-center gap-1"><Tag size={10}/> Özel Fiyat</span>}</label><input type="number" placeholder="Fiyat" className={`w-full bg-gray-700 border text-white p-2 rounded focus:border-blue-500 outline-none font-bold text-sm ${isPriceFromHistory ? 'border-green-500/50 text-green-300' : 'border-gray-600'}`} value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
                     </div>
-                    <button onClick={addToCart} className="mt-auto bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-lg font-bold text-lg transition-colors">SEPETE EKLE ➡️</button>
+                    <button onClick={addToCart} className="mt-auto bg-blue-600 hover:bg-blue-700 text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-colors">SEPETE EKLE ➡️</button>
                 </div>
                 <div className="w-1/2 p-8 bg-gray-800 flex flex-col relative">
                     <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2"><ShoppingCart /> Sepetim</h2>

@@ -24,27 +24,12 @@ test('GET /api/debts returns per-customer remaining debt and ignores overpayment
     { customerId: 'c', amount: 50, writtenOff: false }
   ];
 
-  const bulkSales = [
-    {
-      customer: { _id: 'b', name: 'Berna' },
-      paymentMethod: 'Borç',
-      items: [{ product: { _id: 'p1', name: 'Su' }, quantity: 5, delivered: 2, unitPrice: 15 }]
-    },
-    {
-      customer: { _id: 'b', name: 'Berna' },
-      paymentMethod: 'Borç',
-      debtWrittenOff: true,
-      items: [{ product: { _id: 'p1', name: 'Su' }, quantity: 1, delivered: 1, unitPrice: 99 }]
-    }
-  ];
-
   const Order = { find: () => chainable(orders) };
   const Payment = { find: () => chainable(payments) };
   const Customer = { find: () => chainable(customers) };
-  const BulkSale = { find: () => chainable(bulkSales) };
   const Expense = {};
 
-  const router = debtsRoutes({ Order, Payment, Customer, BulkSale, Expense });
+  const router = debtsRoutes({ Order, Payment, Customer, Expense });
   const server = await startTestServer('/api/debts', router);
   try {
     const res = await fetch(`${server.baseUrl}/`);
@@ -52,7 +37,7 @@ test('GET /api/debts returns per-customer remaining debt and ignores overpayment
 
     assert.equal(res.status, 200);
     assert.deepEqual(body, [
-      { _id: 'b', name: 'Berna', phone: '222', totalDebt: 60 }
+      { _id: 'b', name: 'Berna', phone: '222', totalDebt: 30 }
     ]);
   } finally {
     await server.close();

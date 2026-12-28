@@ -3,8 +3,9 @@ import axios from 'axios';
 import { Plus, Search, FileDown } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import { validateRequired, searchItems } from '../utils/appHelpers';
-import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import CustomerRow from '../components/CustomerRow';
@@ -22,7 +23,8 @@ const Customers = () => {
   const { confirmation: deleteModal, request: requestDelete, confirm: confirmDelete, cancel: cancelDelete } = useConfirmation();
 
   const handleExportCustomersToExcel = () => {
-    const customerRows = customers.map((c, index) => ([
+    const exportCustomers = filteredCustomers;
+    const customerRows = exportCustomers.map((c, index) => ([
       index + 1,
       c.name,
       c.phone,
@@ -31,11 +33,17 @@ const Customers = () => {
     ]));
 
     const summaryRows = [
+      ['Listelenen Müşteri', exportCustomers.length],
       ['Toplam Müşteri', customers.length],
+      ['Arama Filtresi', searchTerm.trim() || 'Yok'],
       ['Tarih Aralığı', 'Tüm Zamanlar']
     ];
 
     const sections = [
+      addFilterInfo(
+        { 'Arama': searchTerm.trim() || 'Yok' },
+        { title: 'FİLTRE BİLGİSİ', headers: ['Filtre', 'Değer'] }
+      ),
       {
         title: 'MÜŞTERİ LİSTESİ',
         headers: ['Sıra', 'Ad', 'Tel', 'Adres', 'Not'],
@@ -47,19 +55,23 @@ const Customers = () => {
     exportSectionedExcelWithToast(sections, 'Müşteriler', 'musteriler', showToast);
   };
 
+  const nextCustomersRequest = useLatestRequest();
   const fetchCustomers = useCallback(async () => { 
+    const isLatest = nextCustomersRequest();
     setIsLoading(true); 
     setLoadError('');
     try { 
       const res = await axios.get(`${API_URL}/api/customers`); 
+      if (!isLatest()) return;
       setCustomers(res.data); 
     } catch (error) { 
-      console.error('❌ Müşteri yükleme hatası:', error);
+      if (!isLatest()) return;
+      console.error('Müşteri yükleme hatası:', error);
       setLoadError(getApiErrorMessage(error, 'Müşteriler yüklenemedi'));
     } finally { 
-      setIsLoading(false); 
+      if (isLatest()) setIsLoading(false); 
     } 
-  }, []);
+  }, [nextCustomersRequest]);
   useEffect(() => { fetchCustomers(); }, [fetchCustomers]);
   
   const handleAddCustomer = async (e) => { 

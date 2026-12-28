@@ -9,21 +9,18 @@ const { getPagination, buildPaginatedResponse } = require('../utils/pagination')
 const { withOptionalTransaction } = require('../utils/transaction');
 const { withKeyedMutex } = require('../utils/keyedMutex');
 const { calculateCustomerDebts, filterDebtOrders } = require('../utils/debtHelpers');
-const { requirePaymentMethod } = require('../utils/paymentMethods');
+const { requireCollectionPaymentMethod } = require('../utils/paymentMethods');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
-const loadDebtSources = async ({ Order, Payment, BulkSale }, session) => {
+const loadDebtSources = async ({ Order, Payment }, session) => {
     const findOptions = session ? { session } : {};
-    const [rawOrders, payments, bulkSales] = await Promise.all([
+    const [rawOrders, payments] = await Promise.all([
         Order.find({ status: 'Teslim Edildi' }, null, findOptions).lean(),
-        Payment.find({ writtenOff: { $ne: true } }, null, findOptions).lean(),
-        BulkSale
-            ? BulkSale.find({}, null, findOptions).lean()
-            : Promise.resolve([])
+        Payment.find({ writtenOff: { $ne: true } }, null, findOptions).lean()
     ]);
-    return { orders: filterDebtOrders(rawOrders), payments, bulkSales };
+    return { orders: filterDebtOrders(rawOrders), payments };
 };
 
 const ensureCustomerExists = async (Customer, customerId, txSession) => {
@@ -35,7 +32,7 @@ const ensureCustomerExists = async (Customer, customerId, txSession) => {
     return customer;
 };
 
-module.exports = ({ Payment, Order, BulkSale, Customer }) => {
+module.exports = ({ Payment, Order, Customer }) => {
     const router = express.Router();
 
     router.get('/', async (req, res, next) => {
@@ -67,7 +64,7 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
         try {
             const customerId = requireObjectId(req.body.customerId, 'müşteri kimliği');
             const amount = requirePositiveNumber(req.body.amount, 'Tahsilat tutarı');
-            const method = requirePaymentMethod(req.body.method, 'Ödeme yöntemi', 'Nakit');
+            const method = requireCollectionPaymentMethod(req.body.method, 'Ödeme yöntemi', 'Nakit');
             const orderId = req.body.orderId === undefined || req.body.orderId === null || req.body.orderId === ''
                 ? undefined
                 : requireObjectId(req.body.orderId, 'sipariş kimliği');
@@ -76,8 +73,17 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
             const newPayment = await withKeyedMutex(`customer:${customerId}`, () => withOptionalTransaction(Payment, async (txSession) => {
                 const findOptions = txSession ? { session: txSession } : {};
                 await ensureCustomerExists(Customer, customerId, txSession);
-                const { orders, payments, bulkSales } = await loadDebtSources({ Order, Payment, BulkSale }, txSession);
-                const debts = calculateCustomerDebts(orders, payments, bulkSales);
+                if (orderId) {
+                    const order = await Order.findById(orderId, null, findOptions);
+                    if (!order) {
+                        throw createHttpError(400, 'Sipariş bulunamadı');
+                    }
+                    if (order.customerId && String(order.customerId) !== customerId) {
+                        throw createHttpError(400, 'Sipariş bu müşteriye ait değil');
+                    }
+                }
+                const { orders, payments } = await loadDebtSources({ Order, Payment }, txSession);
+                const debts = calculateCustomerDebts(orders, payments);
                 const remaining = debts[customerId]?.remaining || 0;
 
                 if (remaining <= 0) {
@@ -112,6 +118,9 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
             if (!lockPayment) {
                 return res.status(404).json({ error: 'Tahsilat kaydı bulunamadı' });
             }
+            if (lockPayment.writtenOff) {
+                return res.status(400).json({ error: 'Silinmiş borca ait tahsilat kaydı değiştirilemez' });
+            }
             const customerId = lockPayment.customerId?.toString();
             const lockKey = customerId ? `customer:${customerId}` : `payment:${id}`;
 
@@ -121,13 +130,16 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
                 if (!payment) {
                     throw createHttpError(404, 'Tahsilat kaydı bulunamadı');
                 }
+                if (payment.writtenOff) {
+                    throw createHttpError(400, 'Silinmiş borca ait tahsilat kaydı değiştirilemez');
+                }
 
                 const update = {};
                 if (req.body.amount !== undefined) {
                     update.amount = requirePositiveNumber(req.body.amount, 'Tahsilat tutarı');
                 }
                 if (req.body.method !== undefined) {
-                    update.method = requirePaymentMethod(req.body.method, 'Ödeme yöntemi');
+                    update.method = requireCollectionPaymentMethod(req.body.method, 'Ödeme yöntemi');
                 }
                 if (req.body.date !== undefined) {
                     update.date = optionalDate(req.body.date, 'tarih');
@@ -135,9 +147,9 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
 
                 if (update.amount !== undefined && !payment.writtenOff) {
                     const currentCustomerId = payment.customerId?.toString();
-                    const { orders, payments, bulkSales } = await loadDebtSources({ Order, Payment, BulkSale }, txSession);
+                    const { orders, payments } = await loadDebtSources({ Order, Payment }, txSession);
                     const otherPayments = payments.filter((item) => String(item._id) !== String(payment._id));
-                    const debts = calculateCustomerDebts(orders, otherPayments, bulkSales);
+                    const debts = calculateCustomerDebts(orders, otherPayments);
                     const maxAllowed = debts[currentCustomerId]?.remaining || 0;
 
                     if (update.amount > maxAllowed) {
@@ -164,12 +176,18 @@ module.exports = ({ Payment, Order, BulkSale, Customer }) => {
             const id = requireObjectId(req.params.id, 'tahsilat kimliği');
             const existing = await Payment.findById(id);
             if (!existing) return res.status(404).json({ error: 'Tahsilat kaydı bulunamadı' });
+            if (existing.writtenOff) {
+                return res.status(400).json({ error: 'Silinmiş borca ait tahsilat kaydı silinemez' });
+            }
             const customerId = existing.customerId?.toString();
             const lockKey = customerId ? `customer:${customerId}` : `payment:${id}`;
 
             const payment = await withKeyedMutex(lockKey, async () => {
                 const found = await Payment.findById(id);
                 if (!found) return null;
+                if (found.writtenOff) {
+                    throw createHttpError(400, 'Silinmiş borca ait tahsilat kaydı silinemez');
+                }
                 return Payment.findByIdAndDelete(id);
             });
             if (!payment) return res.status(404).json({ error: 'Tahsilat kaydı bulunamadı' });

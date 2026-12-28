@@ -1,6 +1,7 @@
 const express = require('express');
 const { calculateFinanceStats } = require('../utils/financeHelpers');
-const { calculatePaymentTotals } = require('../utils/paymentMethods');
+const { filterDebtOrders } = require('../utils/debtHelpers');
+const { normalizePaymentMethod } = require('../utils/paymentMethods');
 const { getLocalDateString } = require('../utils/dateHelpers');
 const {
     getQueryDateRange,
@@ -10,7 +11,7 @@ const {
 const { getPagination } = require('../utils/pagination');
 const { respondWithError } = require('../utils/routeErrors');
 
-module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
+module.exports = ({ Order, Product, Payment, Expense }) => {
     const router = express.Router();
 
     const getTopExpenseCategories = (expenses) => {
@@ -27,18 +28,6 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             .slice(0, 5);
     };
 
-    const getPaymentMethodBreakdown = ({
-        orders = [],
-        payments = [],
-        bulkSales = [],
-        bulkRange = null
-    } = {}) => calculatePaymentTotals({
-        orders,
-        payments,
-        bulkSales,
-        bulkRange
-    });
-
     router.get('/product-sales', async (req, res, next) => {
         try {
             const { startDate, endDate } = req.query;
@@ -47,23 +36,19 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             }
 
             const range = getQueryDateRange(startDate, endDate);
-            const bulkRange = { start: range.start, end: range.end };
 
-            const [orders, bulkSales, products] = await Promise.all([
+            const [orders, products] = await Promise.all([
                 Order.find({
                     status: 'Teslim Edildi',
                     ...range.dateFilter,
                     'items.0': { $exists: true }
                 }).lean(),
-                BulkSale.find().lean(),
                 Product.find().lean()
             ]);
 
             const enrichedSales = summarizeProductSales({
                 orders,
-                bulkSales,
-                products,
-                bulkRange
+                products
             });
 
             const pagination = getPagination(req.query);
@@ -103,27 +88,29 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             }
 
             const { startDate, endDate, dateFilter } = getPeriodRange(period);
-            const bulkRange = { start: startDate, end: endDate };
 
-            const [orders, payments, expenses, bulkSales, products] = await Promise.all([
+            const [orders, payments, expenses, products, debtOrdersAll, debtPaymentsAll] = await Promise.all([
                 Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean(),
                 Payment.find({ ...dateFilter, writtenOff: { $ne: true } }).lean(),
                 Expense.find(dateFilter).lean(),
-                BulkSale.find().lean(),
-                Product.find().lean()
+                Product.find().lean(),
+                Order.find({ status: 'Teslim Edildi' }).lean(),
+                Payment.find({ writtenOff: { $ne: true } }).lean()
             ]);
 
             const stats = calculateFinanceStats({
                 orders,
                 payments,
                 expenses,
-                bulkSales,
                 products,
-                bulkRange
+                debtOrders: filterDebtOrders(debtOrdersAll),
+                debtPayments: debtPaymentsAll
             });
 
             const orderCount = orders.filter(o => (o.items || []).length > 0).length;
-            const debtOrderCount = orders.filter(o => o.paymentMethod === 'Borç' && (o.items || []).length > 0).length;
+            const debtOrderCount = orders.filter(o => (
+                normalizePaymentMethod(o.paymentMethod) === 'Borç' && (o.items || []).length > 0
+            )).length;
 
             const response = {
                 period,
@@ -141,28 +128,21 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
                     totalCollections: stats.collections,
                     cashInflow: stats.cashInflow,
                     currentCash: stats.currentCash,
-                    bulkSalesIncome: stats.bulkSalesIncome,
-                    bulkCashSales: stats.bulkCashSales,
-                    bulkDebtSales: stats.bulkDebtSales,
                     totalExpenses: stats.totalExpense,
                     totalCost: stats.totalCost,
                     grossProfit: stats.grossProfit,
                     netProfit: stats.netProfit,
+                    manualDebtCollections: stats.manualDebtCollections,
+                    paymentMethodTotals: stats.paymentMethodTotals,
                     orderCount,
                     debtOrderCount,
                     totalProductsSold: stats.totalQuantity,
                     paymentCount: payments.length,
-                    expenseCount: expenses.length,
-                    cancelledBulkSales: stats.cancelledBulkSales
+                    expenseCount: expenses.length
                 },
                 breakdown: {
                     topExpenseCategories: getTopExpenseCategories(expenses),
-                    paymentMethods: getPaymentMethodBreakdown({
-                        orders,
-                        payments,
-                        bulkSales,
-                        bulkRange
-                    })
+                    paymentMethods: stats.paymentMethodTotals
                 }
             };
 
@@ -180,29 +160,27 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
             }
 
             const range = getQueryDateRange(startDate, endDate);
-            const bulkRange = { start: range.start, end: range.end };
 
-            const [orders, payments, bulkSales, products, expenses] = await Promise.all([
+            const [orders, payments, products, expenses, debtOrdersAll, debtPaymentsAll] = await Promise.all([
                 Order.find({ status: 'Teslim Edildi', ...range.dateFilter }).lean(),
                 Payment.find({ ...range.dateFilter, writtenOff: { $ne: true } }).lean(),
-                BulkSale.find().lean(),
                 Product.find().lean(),
-                Expense.find(range.dateFilter).lean()
+                Expense.find(range.dateFilter).lean(),
+                Order.find({ status: 'Teslim Edildi' }).lean(),
+                Payment.find({ writtenOff: { $ne: true } }).lean()
             ]);
 
             const stats = calculateFinanceStats({
                 orders,
                 payments,
                 expenses,
-                bulkSales,
                 products,
-                bulkRange
+                debtOrders: filterDebtOrders(debtOrdersAll),
+                debtPayments: debtPaymentsAll
             });
             const productSales = summarizeProductSales({
                 orders,
-                bulkSales,
-                products,
-                bulkRange
+                products
             });
             const productCosts = {};
 
@@ -261,9 +239,6 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
                     directSales: stats.directSales,
                     collections: stats.collections,
                     cashInflow: stats.cashInflow,
-                    bulkSalesIncome: stats.bulkSalesIncome,
-                    bulkCashSales: stats.bulkCashSales,
-                    bulkDebtSales: stats.bulkDebtSales,
                     total: totalIncome
                 },
                 costs: {
@@ -285,8 +260,7 @@ module.exports = ({ Order, Product, Payment, Expense, BulkSale }) => {
                     totalCost,
                     totalExpenses,
                     netProfit
-                },
-                cancelledBulkSales: stats.cancelledBulkSales
+                }
             };
 
             res.json(response);

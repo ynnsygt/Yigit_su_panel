@@ -4,13 +4,14 @@ import { Search, FileDown, Banknote, FileText, Trash2, X, History, CreditCard, C
 import { LoadingSpinner, ConfirmationModal, Toast, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
-import { formatCurrencyForExcel } from '../utils/formatters';
-import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
+import { formatCurrencyForExcel, formatDateTimeForExcel } from '../utils/formatters';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 import { getLocalDateString } from '../utils/appHelpers';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useServerClock } from '../hooks/useServerClock';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 
 const Debts = () => {
     const { serverDate } = useServerClock();
@@ -49,6 +50,8 @@ const Debts = () => {
     const [filteredCustomerSearch, setFilteredCustomerSearch] = useState([]);
     const debouncedCustomerSearch = useDebouncedValue(customerSearch, 300);
     const debouncedSearch = useDebouncedValue(search, 300);
+    const nextDebtsRequest = useLatestRequest();
+    const nextCustomerSearchRequest = useLatestRequest();
 
     const handleExportDebtorsToExcel = async () => {
       try {
@@ -57,7 +60,13 @@ const Debts = () => {
         const allTotalReceivable = Array.isArray(res.data)
           ? allDebtors.reduce((sum, item) => sum + (item.totalDebt || 0), 0)
           : (res.data.totalReceivable ?? allDebtors.reduce((sum, item) => sum + (item.totalDebt || 0), 0));
-        const debtRows = allDebtors.map((d, index) => ([
+        const searchTerm = (debouncedSearch || '').trim();
+        const term = searchTerm.toLocaleLowerCase('tr-TR');
+        const exportDebtors = term
+          ? allDebtors.filter((item) => `${item.name || ''} ${item.phone || ''}`.toLocaleLowerCase('tr-TR').includes(term))
+          : allDebtors;
+        const filteredReceivable = exportDebtors.reduce((sum, item) => sum + (item.totalDebt || 0), 0);
+        const debtRows = exportDebtors.map((d, index) => ([
           index + 1,
           d.name || '-',
           d.phone || '-',
@@ -65,18 +74,25 @@ const Debts = () => {
         ]));
 
         const summaryRows = [
+          ['Listelenen Borçlu Müşteri', exportDebtors.length],
           ['Toplam Borçlu Müşteri', allDebtors.length],
-          ['Toplam Alacak', formatCurrencyForExcel(allTotalReceivable)],
+          ['Piyasadaki Toplam Alacak', formatCurrencyForExcel(allTotalReceivable)],
+          ['Listelenen Toplam Alacak', formatCurrencyForExcel(filteredReceivable)],
+          ['Arama Filtresi', searchTerm || 'Yok'],
           ['Tarih Aralığı', 'Tüm Zamanlar']
         ];
 
         const sections = [
+            addFilterInfo(
+              { 'Arama': searchTerm || 'Yok' },
+              { title: 'FİLTRE BİLGİSİ', headers: ['Filtre', 'Değer'] }
+            ),
+            addSummarySection(summaryRows, { title: 'ALACAK ÖZETİ' }),
             {
                 title: 'BORÇLU MÜŞTERİLER',
                 headers: ['Sıra', 'Müşteri Adı', 'Telefon', 'Kalan Borç'],
                 rows: debtRows
-            },
-            addSummarySection(summaryRows)
+            }
         ];
 
         exportSectionedExcelWithToast(sections, 'Borçlular', 'borcular', showToastMessage);
@@ -86,12 +102,14 @@ const Debts = () => {
     };
 
     const fetchDebts = useCallback(async (selectedPage, searchTerm) => { 
+        const isLatest = nextDebtsRequest();
         setIsLoading(true); 
         setLoadError('');
         try { 
             const params = { page: selectedPage, limit: 20 };
             if (searchTerm && searchTerm.trim()) params.search = searchTerm.trim();
             const res = await axios.get(`${API_URL}/api/debts`, { params });
+            if (!isLatest()) return;
             const payload = res.data;
             const list = Array.isArray(payload) ? payload : (payload.data || []);
             const nextPagination = Array.isArray(payload) ? null : payload.pagination || null;
@@ -103,10 +121,13 @@ const Debts = () => {
                     : (payload.totalReceivable ?? list.reduce((sum, item) => sum + (item.totalDebt || 0), 0))
             );
         } catch(err) { 
+            if (!isLatest()) return;
             console.error(err); 
             setLoadError(getApiErrorMessage(err, 'Borçlar yüklenemedi'));
-        } finally { setIsLoading(false); } 
-    }, []);
+        } finally { 
+            if (isLatest()) setIsLoading(false); 
+        } 
+    }, [nextDebtsRequest]);
     useEffect(() => { fetchDebts(page, debouncedSearch); }, [page, debouncedSearch, fetchDebts]);
 
     useEffect(() => {
@@ -140,17 +161,25 @@ const Debts = () => {
 
       const detailRows = debtDetails.map((item, index) => ([
         index + 1,
-        new Date(item.date).toLocaleDateString('tr-TR') + ' ' + new Date(item.date).toLocaleTimeString('tr-TR', {hour:'2-digit', minute:'2-digit'}),
+        formatDateTimeForExcel(item.date),
         item.type,
         item.description,
         formatCurrencyForExcel(item.amount || 0),
         item.isDebt ? 'Borç' : 'Ödeme'
       ]));
+      const totalDebtRecords = debtDetails
+        .filter((item) => item.isDebt)
+        .reduce((sum, item) => sum + (item.amount || 0), 0);
+      const totalPayments = debtDetails
+        .filter((item) => !item.isDebt)
+        .reduce((sum, item) => sum + (item.amount || 0), 0);
 
       const summaryRows = [
         ['Müşteri Adı', selectedDebtor.name],
         ['Telefon', selectedDebtor.phone || '-'],
         ['Toplam İşlem Sayısı', debtDetails.length],
+        ['Toplam Borç Kaydı', formatCurrencyForExcel(totalDebtRecords)],
+        ['Toplam Tahsilat', formatCurrencyForExcel(totalPayments)],
         ['Toplam Kalan Borç', formatCurrencyForExcel(selectedDebtor.totalDebt || 0)],
         ['Rapor Tarihi', new Date().toLocaleDateString('tr-TR')]
       ];
@@ -159,7 +188,11 @@ const Debts = () => {
                 {
                     title: 'MÜŞTERİ BİLGİSİ',
                     headers: ['Bilgi', 'Değer'],
-                    rows: [['Müşteri', selectedDebtor.name], ['Telefon', selectedDebtor.phone || '-']]
+                    rows: [
+                      ['Müşteri', selectedDebtor.name],
+                      ['Telefon', selectedDebtor.phone || '-'],
+                      ['Kalan Borç', formatCurrencyForExcel(selectedDebtor.totalDebt || 0)]
+                    ]
                 },
                 {
                     title: 'HESAP EKSTRESİ',
@@ -255,6 +288,7 @@ const Debts = () => {
     const filteredDebtors = debtors;
     
     useEffect(() => {
+        const isLatest = nextCustomerSearchRequest();
         const searchCustomers = async () => {
             if (!debouncedCustomerSearch) {
                 setFilteredCustomerSearch([]);
@@ -262,16 +296,18 @@ const Debts = () => {
             }
             try {
                 const res = await axios.get(`${API_URL}/api/customers`, { params: { search: debouncedCustomerSearch } });
+                if (!isLatest()) return;
                 const term = debouncedCustomerSearch.toLowerCase();
                 setFilteredCustomerSearch(
                     res.data.filter(c => (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term))
                 );
             } catch (err) {
+                if (!isLatest()) return;
                 console.error(err);
             }
         };
         searchCustomers();
-    }, [debouncedCustomerSearch]);
+    }, [debouncedCustomerSearch, nextCustomerSearchRequest]);
     
     if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 

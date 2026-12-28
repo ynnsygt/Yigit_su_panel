@@ -7,10 +7,11 @@ const {
 } = require('../utils/validation');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { calculateCustomerDebts, filterDebtOrders } = require('../utils/debtHelpers');
+const { withKeyedMutex } = require('../utils/keyedMutex');
 const { respondWithError } = require('../utils/routeErrors');
 const { schemas, validateBody } = require('../validation');
 
-module.exports = ({ Customer, Order, Payment, BulkSale }) => {
+module.exports = ({ Customer, Order, Payment }) => {
     const router = express.Router();
 
     router.get('/', async (req, res, next) => {
@@ -78,30 +79,31 @@ module.exports = ({ Customer, Order, Payment, BulkSale }) => {
         try {
             const customerId = requireObjectId(req.params.id, 'müşteri kimliği');
 
-            const [rawOrders, payments, bulkSales] = await Promise.all([
-                Order.find({ customerId, status: 'Teslim Edildi', paymentMethod: 'Borç' }).lean(),
-                Payment.find({ customerId, writtenOff: { $ne: true } }).lean(),
-                BulkSale ? BulkSale.find({ 'customer._id': customerId }).lean() : Promise.resolve([])
-            ]);
-            const debtMap = calculateCustomerDebts(filterDebtOrders(rawOrders), payments, bulkSales);
-            const remaining = debtMap[customerId]?.remaining || 0;
+            const result = await withKeyedMutex(`customer:${customerId}`, async () => {
+                const [rawOrders, payments] = await Promise.all([
+                    Order.find({ customerId, status: 'Teslim Edildi' }).lean(),
+                    Payment.find({ customerId, writtenOff: { $ne: true } }).lean()
+                ]);
+                const debtMap = calculateCustomerDebts(filterDebtOrders(rawOrders), payments);
+                const remaining = debtMap[customerId]?.remaining || 0;
 
-            if (remaining > 0) {
-                return res.status(400).json({ error: `Bu müşterinin ${remaining} ₺ borcu var. Borçlu müşteri silinemez.` });
-            }
+                if (remaining > 0) {
+                    return { status: 400, body: { error: `Bu müşterinin ${remaining} ₺ borcu var. Borçlu müşteri silinemez.` } };
+                }
 
-            const [hasOrders, hasPayments, hasBulkSales] = await Promise.all([
-                Order.exists({ customerId }),
-                Payment.exists({ customerId }),
-                BulkSale ? BulkSale.exists({ 'customer._id': customerId }) : Promise.resolve(null)
-            ]);
-            if (hasOrders || hasPayments || hasBulkSales) {
-                return res.status(400).json({ error: 'Bu müşteriye ait sipariş, ödeme veya toplu satış kayıtları bulunduğu için silinemez.' });
-            }
+                const [hasOrders, hasPayments] = await Promise.all([
+                    Order.exists({ customerId }),
+                    Payment.exists({ customerId })
+                ]);
+                if (hasOrders || hasPayments) {
+                    return { status: 400, body: { error: 'Bu müşteriye ait sipariş veya ödeme kayıtları bulunduğu için silinemez.' } };
+                }
 
-            const deletedCustomer = await Customer.findByIdAndDelete(customerId);
-            if (!deletedCustomer) return res.status(404).json({ error: 'Müşteri bulunamadı' });
-            res.json({ msg: 'Müşteri silindi' });
+                const deletedCustomer = await Customer.findByIdAndDelete(customerId);
+                if (!deletedCustomer) return { status: 404, body: { error: 'Müşteri bulunamadı' } };
+                return { status: 200, body: { msg: 'Müşteri silindi' } };
+            });
+            res.status(result.status).json(result.body);
         } catch (err) {
             respondWithError(err, res, next);
         }

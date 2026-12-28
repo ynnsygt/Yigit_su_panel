@@ -1,11 +1,32 @@
 import * as XLSX from 'xlsx';
 
+const getLocalDateStamp = (date = new Date()) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const sanitizeFileName = (fileName) => String(fileName || 'rapor')
+  .replace(/[\\/:*?"<>|]+/g, ' ')
+  .replace(/\s+/g, '_')
+  .replace(/_+/g, '_')
+  .replace(/^_+|_+$/g, '') || 'rapor';
+
+export const buildExcelFileName = (fileName, date = new Date()) => (
+  `${sanitizeFileName(fileName)}_${getLocalDateStamp(date)}.xlsx`
+);
+
 const downloadFile = (blob, fileName) => {
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `${fileName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+  const objectUrl = URL.createObjectURL(blob);
+  link.href = objectUrl;
+  link.download = buildExcelFileName(fileName);
+  link.style.display = 'none';
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(link.href);
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 };
 
 const createExcelBlob = (buffer) => new Blob([buffer], {

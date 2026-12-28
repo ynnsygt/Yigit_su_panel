@@ -4,11 +4,6 @@ const {
     buildProductCostMap,
     resolveUnitCost
 } = require('./financeHelpers');
-const {
-    getBulkSaleDeliveryEvents,
-    filterBulkSaleEventsByRange
-} = require('./bulkSaleHelpers');
-const { normalizePaymentMethod } = require('./paymentMethods');
 
 const toNumber = (value) => {
     const num = Number(value);
@@ -17,19 +12,6 @@ const toNumber = (value) => {
 
 const buildDateFilter = (start, end) => ({
     date: { $gte: start, $lte: end }
-});
-
-const buildBulkSaleDateFilter = (start, end) => ({
-    $or: [
-        { 'deliveries.date': { $gte: start, $lte: end } },
-        {
-            'deliveries.0': { $exists: false },
-            $or: [
-                { updatedAt: { $gte: start, $lte: end } },
-                { createdAt: { $gte: start, $lte: end } }
-            ]
-        }
-    ]
 });
 
 const getQueryDateRange = (startDate, endDate) => {
@@ -49,8 +31,7 @@ const getQueryDateRange = (startDate, endDate) => {
     return {
         start,
         end,
-        dateFilter: buildDateFilter(start, end),
-        bulkDateFilter: buildBulkSaleDateFilter(start, end)
+        dateFilter: buildDateFilter(start, end)
     };
 };
 
@@ -74,16 +55,13 @@ const getPeriodRange = (period, now = new Date()) => {
     return {
         startDate,
         endDate,
-        dateFilter: buildDateFilter(startDate, endDate),
-        bulkDateFilter: buildBulkSaleDateFilter(startDate, endDate)
+        dateFilter: buildDateFilter(startDate, endDate)
     };
 };
 
 const summarizeProductSales = ({
     orders = [],
-    bulkSales = [],
-    products = [],
-    bulkRange = null
+    products = []
 } = {}) => {
     const productCostMap = buildProductCostMap(products);
     const salesMap = new Map();
@@ -126,25 +104,6 @@ const summarizeProductSales = ({
         });
     });
 
-    (bulkSales || []).forEach((bulkSale) => {
-        const events = filterBulkSaleEventsByRange(
-            getBulkSaleDeliveryEvents(bulkSale),
-            bulkRange
-        );
-
-        events.forEach((event) => {
-            if (event.quantity === 0) return;
-            addSale({
-                productId: event.productId,
-                productName: event.productName || 'Ürün',
-                quantity: event.quantity,
-                unitPrice: event.unitPrice,
-                unitCost: resolveUnitCost(event, productCostMap),
-                revenue: event.quantity * event.unitPrice
-            });
-        });
-    });
-
     return Array.from(salesMap.values()).map((sale) => {
         const unitCost = sale.totalQuantity > 0 ? sale.totalCost / sale.totalQuantity : 0;
         const profit = sale.totalRevenue - sale.totalCost;
@@ -165,127 +124,9 @@ const summarizeProductSales = ({
     }).sort((a, b) => b.totalRevenue - a.totalRevenue);
 };
 
-const summarizeDashboardProducts = ({
-    orders = [],
-    bulkSales = [],
-    bulkRange = null
-} = {}) => {
-    const productTotals = {};
-    orders.forEach((order) => {
-        (order.items || []).forEach((item) => {
-            const name = item.productName || item.name || 'Ürün';
-            productTotals[name] = (productTotals[name] || 0) + toNumber(item.quantity);
-        });
-    });
-
-    (bulkSales || []).forEach((bulkSale) => {
-        const events = filterBulkSaleEventsByRange(
-            getBulkSaleDeliveryEvents(bulkSale),
-            bulkRange
-        );
-
-        events.forEach((event) => {
-            if (event.quantity === 0) return;
-            const name = event.productName || 'Ürün';
-            productTotals[name] = (productTotals[name] || 0) + event.quantity;
-        });
-    });
-
-    return Object.entries(productTotals)
-        .map(([name, totalQty]) => ({ _id: name, totalQty }))
-        .sort((a, b) => b.totalQty - a.totalQty);
-};
-
-const summarizeDashboardCustomers = ({
-    orders = [],
-    bulkSales = [],
-    payments = [],
-    bulkRange = null
-} = {}) => {
-    const customerTotals = {};
-    const ensureCustomer = (rawId, name, isBulkSaleOnly = false) => {
-        const id = rawId ? String(rawId) : (name || 'Müşteri');
-        if (!customerTotals[id]) {
-            customerTotals[id] = {
-                _id: id,
-                name: name || 'Müşteri',
-                totalAmount: 0,
-                paidAmount: 0,
-                debtAmount: 0,
-                isBulkSaleOnly
-            };
-        }
-        return customerTotals[id];
-    };
-
-    orders.forEach((order) => {
-        const customer = ensureCustomer(
-            order.customerId,
-            order.customerName || 'Müşteri',
-            false
-        );
-        const amount = toNumber(order.totalAmount);
-        customer.totalAmount += amount;
-        if (normalizePaymentMethod(order.paymentMethod) === 'Borç') {
-            if ((order.items || []).length > 0) {
-                customer.debtAmount += amount;
-            }
-        } else {
-            customer.paidAmount += amount;
-        }
-    });
-
-    (bulkSales || []).forEach((bulkSale) => {
-        const events = filterBulkSaleEventsByRange(
-            getBulkSaleDeliveryEvents(bulkSale),
-            bulkRange
-        );
-        const deliveredAmount = events.reduce(
-            (sum, event) => sum + event.quantity * event.unitPrice,
-            0
-        );
-        if (deliveredAmount <= 0) return;
-
-        const customerId = bulkSale.customer?._id
-            ? String(bulkSale.customer._id)
-            : `bulk-${bulkSale._id}`;
-        const customer = ensureCustomer(
-            customerId,
-            bulkSale.customer?.name || 'Müşteri',
-            true
-        );
-        customer.totalAmount += deliveredAmount;
-        if (normalizePaymentMethod(bulkSale.paymentMethod) === 'Borç') {
-            customer.debtAmount += deliveredAmount;
-        } else {
-            customer.paidAmount += deliveredAmount;
-        }
-    });
-
-    payments.forEach((payment) => {
-        if (!payment || payment.writtenOff) return;
-        if (payment.customerId === undefined || payment.customerId === null) return;
-        const method = normalizePaymentMethod(payment.method);
-        if (method === 'Borç') return;
-
-        const customer = ensureCustomer(
-            payment.customerId,
-            payment.customerName || 'Müşteri',
-            false
-        );
-        customer.paidAmount += toNumber(payment.amount);
-        customer.debtAmount = Math.max(0, customer.debtAmount - toNumber(payment.amount));
-    });
-
-    return Object.values(customerTotals).sort((a, b) => b.totalAmount - a.totalAmount);
-};
-
 module.exports = {
     buildDateFilter,
-    buildBulkSaleDateFilter,
     getQueryDateRange,
     getPeriodRange,
-    summarizeProductSales,
-    summarizeDashboardProducts,
-    summarizeDashboardCustomers
+    summarizeProductSales
 };

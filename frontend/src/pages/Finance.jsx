@@ -4,12 +4,13 @@ import { Plus, FileDown, Wallet, Filter, TrendingUp, TrendingDown, CreditCard, T
 import { LoadingSpinner, Toast, PrintHeader, ConfirmationModal, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { useServerClock } from '../hooks/useServerClock';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { API_URL } from '../config';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { getLocalDateString } from '../utils/appHelpers';
-import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
+import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 
 const EXPENSE_CATEGORIES = [
   'Ürün Alımı',
@@ -21,6 +22,7 @@ const EXPENSE_CATEGORIES = [
   'Bakım/Onarım',
   'Sigortalar',
   'Zayi/Fire',
+  'İade',
   'Diğer'
 ];
 
@@ -40,8 +42,7 @@ const Finance = () => {
         totalSales: 0,
         grossSales: 0,
         cashInflow: 0,
-        bulkCashSales: 0,
-        bulkDebtSales: 0,
+        paymentMethodTotals: { Nakit: 0, 'K.Kartı': 0, IBAN: 0, Borç: 0 },
         totalExpense: 0, 
         totalOutstandingDebt: 0, 
         netProfit: 0, 
@@ -57,22 +58,26 @@ const Finance = () => {
     const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel', date: getLocalDateString() });
     const [editModal, setEditModal] = useState({ show: false, transaction: null });
     const [editData, setEditData] = useState({ title: '', amount: '', category: 'Genel', method: 'Nakit', description: '', date: '' });
+    const nextStatsRequest = useLatestRequest();
 
     const fetchStats = useCallback(async ({ startDate: rangeStart, endDate: rangeEnd, category } = {}) => {
+        const isLatest = nextStatsRequest();
         setIsLoading(true);
         setLoadError('');
         try { 
             const params = { category };
             if (rangeStart && rangeEnd) { params.startDate = rangeStart; params.endDate = rangeEnd; }
             const res = await axios.get(`${API_URL}/api/finance/stats`, { params }); 
+            if (!isLatest()) return;
             setStats(res.data); 
         } catch(err) { 
+            if (!isLatest()) return;
             console.error(err);
             setLoadError(getApiErrorMessage(err, 'Finans verileri yüklenemedi'));
         } finally { 
-            setIsLoading(false); 
+            if (isLatest()) setIsLoading(false); 
         }
-    }, []);
+    }, [nextStatsRequest]);
     
     useEffect(() => {
         if (!isTimeReady) return;
@@ -211,10 +216,14 @@ const Finance = () => {
       ]));
 
       const grossSales = stats.grossSales ?? stats.totalSales ?? 0;
+      const totalCost = stats.totalCost || 0;
+      const totalExpense = stats.totalExpense || 0;
+      const netKar = stats.netProfit ?? (grossSales - totalCost - totalExpense);
+      const paymentTotals = stats.paymentMethodTotals || {};
       const cashInflow = stats.cashInflow ?? stats.totalSales ?? 0;
-      const karMarji = stats.netProfit > 0 && grossSales > 0 ? Math.round((stats.netProfit/grossSales)*100) + '%' : (stats.netProfit > 0 ? 'Kâr Var ✓' : 'Zarar ⚠️');
-      const gelirYuzdesi = Math.min((grossSales / (grossSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
-      const giderYuzdesi = Math.min((stats.totalExpense / (grossSales + stats.totalExpense || 1)) * 100, 100).toFixed(1);
+      const karMarji = netKar > 0 && grossSales > 0 ? Math.round((netKar/grossSales)*100) + '%' : (netKar > 0 ? 'Kâr Var ✓' : 'Zarar ⚠️');
+      const gelirYuzdesi = Math.min((grossSales / (grossSales + totalExpense || 1)) * 100, 100).toFixed(1);
+      const giderYuzdesi = Math.min((totalExpense / (grossSales + totalExpense || 1)) * 100, 100).toFixed(1);
       
       const dateRange = (startDate && endDate) 
         ? `${formatDateForExcel(startDate)} - ${formatDateForExcel(endDate)}`
@@ -222,31 +231,50 @@ const Finance = () => {
 
             const summaryRows = [
                 ['Tarih Aralığı', dateRange],
-                ['Toplam Satış (Tahakkuk)', formatCurrencyForExcel(grossSales)],
+                ['Kategori Filtresi', categoryFilter === 'all' ? 'Tüm Kategoriler' : categoryFilter],
+                ['Ciro', formatCurrencyForExcel(grossSales)],
+                ['Maliyet', formatCurrencyForExcel(totalCost)],
+                ['Gider', formatCurrencyForExcel(totalExpense)],
+                ['Nakit', formatCurrencyForExcel(paymentTotals.Nakit || 0)],
+                ['Kredi Kartı', formatCurrencyForExcel(paymentTotals['K.Kartı'] || 0)],
+                ['IBAN', formatCurrencyForExcel(paymentTotals.IBAN || 0)],
+                ['Borç', formatCurrencyForExcel(paymentTotals['Borç'] || 0)],
+                ['Net Kar', formatCurrencyForExcel(netKar)],
+                ['Devir Borç Tahsilatı (Net Kar Dahil)', formatCurrencyForExcel(stats.manualDebtCollections || 0)],
                 ['Nakit Girişi', formatCurrencyForExcel(cashInflow)],
-                ['Toplu Satış Nakit', formatCurrencyForExcel(stats.bulkCashSales || 0)],
-                ['Toplu Satış Borç', formatCurrencyForExcel(stats.bulkDebtSales || 0)],
-                ['Toplam Gider', formatCurrencyForExcel(stats.totalExpense || 0)],
                 ['Açık Alacak', formatCurrencyForExcel(stats.totalOutstandingDebt || 0)],
                 ['Kasa Durumu', formatCurrencyForExcel(stats.currentCash || 0)],
-                ['Net Kar', formatCurrencyForExcel(stats.netProfit || 0)],
-                ['Toplam Maliyet', formatCurrencyForExcel(stats.totalCost || 0)],
                 ['Gelir Oranı', gelirYuzdesi + '%'],
                 ['Gider Oranı', giderYuzdesi + '%'],
-                ['Finansal Sağlık (Kâr Marjı)', karMarji]
+                ['Finansal Sağlık (Kâr Marjı)', karMarji],
+                ['İşlem Sayısı', stats.transactions.length],
+                ['Filtrelenen Toplam', formatCurrencyForExcel(stats.filteredTotal || 0)]
             ];
 
             const sections = [
+                addFilterInfo(
+                  {
+                    'Tarih Aralığı': dateRange,
+                    'Kategori': categoryFilter === 'all' ? 'Tüm Kategoriler' : categoryFilter
+                  },
+                  { title: 'FİLTRE BİLGİSİ', headers: ['Filtre', 'Değer'] }
+                ),
+                addSummarySection(summaryRows, { title: 'FİNANSAL ÖZET' }),
                 {
                     title: 'FİNANS İŞLEMLERİ',
                     headers: ['Sıra', 'Tip', 'Açıklama', 'Kategori', 'Ödeme', 'Tutar', 'Tarih'],
                     rows: transactionRows
-                },
-                addSummarySection(summaryRows, { title: 'FİNANSAL ÖZET' })
+                }
             ];
 
             exportSectionedExcelWithToast(sections, 'Finans', 'finans', showToastMessage);
     };
+
+    const ciro = stats.totalSales ?? stats.grossSales ?? 0;
+    const maliyet = stats.totalCost || 0;
+    const gider = stats.totalExpense || 0;
+    const netKar = stats.netProfit ?? (ciro - maliyet - gider);
+    const paymentTotals = stats.paymentMethodTotals || {};
 
     if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
@@ -265,7 +293,7 @@ const Finance = () => {
                 <div className="flex items-center gap-2">
                 <button onClick={handleExportFinanceToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 h-[42px] font-medium"><FileDown size={20}/> Excel İndir</button>
                     <div className="flex items-center gap-4 bg-gray-800 p-2 rounded-lg border border-gray-700">
-                        <div className="flex items-center gap-2"><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={startDate} onChange={(e)=>setStartDate(e.target.value)} /><span className="text-gray-400">-</span><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={endDate} onChange={(e)=>setEndDate(e.target.value)} /><div className="w-px h-8 bg-gray-600 mx-2"></div><select className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={categoryFilter} onChange={(e)=>setCategoryFilter(e.target.value)}><option value="all">Tüm Kategoriler</option><option value="Sipariş Gelirleri">Sipariş Gelirleri (+)</option><option value="Borç Tahsilatları">Borç Tahsilatları (+)</option><option value="Toplu Satış Geliri">Toplu Satış Geliri (+)</option><option value="Borçlar">Borçlar (+)</option><option value="Manuel Borç Ekleme">Manuel Borç Ekleme (+)</option><option value="Toplu Satış Borçları">Toplu Satış Borçları (+)</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat} (-)</option>)}</select><button onClick={handleFilter} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold ml-2">Filtrele</button></div>
+                        <div className="flex items-center gap-2"><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={startDate} onChange={(e)=>setStartDate(e.target.value)} /><span className="text-gray-400">-</span><input type="date" className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={endDate} onChange={(e)=>setEndDate(e.target.value)} /><div className="w-px h-8 bg-gray-600 mx-2"></div><select className="bg-gray-700 text-white text-sm px-2 py-1.5 rounded outline-none border border-gray-600 focus:border-blue-500" value={categoryFilter} onChange={(e)=>setCategoryFilter(e.target.value)}><option value="all">Tüm Kategoriler</option><option value="Sipariş Gelirleri">Sipariş Gelirleri (+)</option><option value="Borç Tahsilatları">Borç Tahsilatları (+)</option><option value="Borçlar">Borçlar (+)</option><option value="Manuel Borç Ekleme">Manuel Borç Ekleme (+)</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat} (-)</option>)}</select><button onClick={handleFilter} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold ml-2">Filtrele</button></div>
                     </div>
                 </div>
             </div>
@@ -275,68 +303,91 @@ const Finance = () => {
                     <ErrorState message={loadError} onRetry={() => fetchStats({ startDate, endDate, category: categoryFilter })} />
                 </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-4 mb-8">
-                <div className="bg-sky-900/20 p-5 rounded-xl border border-sky-500/30 shadow-[0_0_15px_rgba(56,189,248,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-sky-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Satış</span><div className="p-1.5 bg-sky-500/20 rounded-lg text-sky-300 no-print"><ShoppingCart size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{(stats.grossSales ?? stats.totalSales ?? 0).toLocaleString('tr-TR')} ₺</div><div className="text-xs text-sky-200 mt-1">(Tahakkuk)</div></div>
-                <div className="bg-blue-900/20 p-5 rounded-xl border border-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-blue-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Nakit Girişi</span><div className="p-1.5 bg-blue-500/20 rounded-lg text-blue-400 no-print"><TrendingUp size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{(stats.cashInflow ?? stats.totalSales ?? 0).toLocaleString('tr-TR')} ₺</div><div className="text-xs text-blue-200 mt-1">(Nakit Satış + Tahsilat + Nakit Toplu Satış)</div></div>
-                <div className="bg-red-900/20 p-5 rounded-xl border border-red-500/30 shadow-[0_0_15px_rgba(239,68,68,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-red-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Gider</span><div className="p-1.5 bg-red-500/20 rounded-lg text-red-400 no-print"><TrendingDown size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalExpense} ₺</div></div>
-                <div className="bg-orange-900/20 p-5 rounded-xl border border-orange-500/30 shadow-[0_0_15px_rgba(249,115,22,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-orange-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Açık Alacak</span><div className="p-1.5 bg-orange-500/20 rounded-lg text-orange-400 no-print"><CreditCard size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalOutstandingDebt} ₺</div><div className="text-xs text-orange-200 mt-1">(Kalan Borç)</div></div>
-                <div className="bg-purple-900/20 p-5 rounded-xl border border-purple-500/30 shadow-[0_0_15px_rgba(168,85,247,0.15)] relative overflow-hidden print:bg-white print:border-black print:shadow-none print:text-black"><div className="absolute top-0 right-0 w-16 h-16 bg-purple-500/10 rounded-bl-full -mr-4 -mt-4 no-print"></div><div className="flex justify-between items-start mb-2"><span className="text-purple-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Nakit Durum</span><div className="p-1.5 bg-purple-500/20 rounded-lg text-purple-300 no-print"><Wallet size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.currentCash} ₺</div><div className="text-xs text-purple-200 mt-1">(Kasa Net)</div></div>
-                <div className="bg-emerald-900/20 p-5 rounded-xl border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-emerald-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Net Kâr</span><div className="p-1.5 bg-emerald-500/20 rounded-lg text-emerald-400 no-print"><Tag size={18}/></div></div><div className={`text-2xl font-bold ${stats.netProfit>=0 ? 'text-emerald-400':'text-red-400'} print:text-black`}>{stats.netProfit} ₺</div></div>
-                <div className="bg-cyan-900/20 p-5 rounded-xl border border-cyan-500/30 shadow-[0_0_15px_rgba(6,182,212,0.15)] print:bg-white print:border-black print:shadow-none print:text-black"><div className="flex justify-between items-start mb-2"><span className="text-cyan-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Toplam Maliyet</span><div className="p-1.5 bg-cyan-500/20 rounded-lg text-cyan-400 no-print"><DollarSign size={18}/></div></div><div className="text-2xl font-bold text-white print:text-black">{stats.totalCost || 0} ₺</div><div className="text-xs text-cyan-200 mt-1">({stats.totalQuantity || 0} Adet Satış)</div></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+                <div className="bg-sky-900/20 p-5 rounded-xl border border-sky-500/30 shadow-[0_0_15px_rgba(56,189,248,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-sky-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Ciro</span><div className="p-1.5 bg-sky-500/20 rounded-lg text-sky-300 no-print"><ShoppingCart size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{ciro.toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-sky-200 mt-1">(Teslim edilen siparişler)</div>
+                </div>
+                <div className="bg-cyan-900/20 p-5 rounded-xl border border-cyan-500/30 shadow-[0_0_15px_rgba(6,182,212,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-cyan-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Maliyet</span><div className="p-1.5 bg-cyan-500/20 rounded-lg text-cyan-400 no-print"><DollarSign size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{maliyet.toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-cyan-200 mt-1">(Teslim edilen siparişler • {stats.totalQuantity || 0} adet)</div>
+                </div>
+                <div className="bg-red-900/20 p-5 rounded-xl border border-red-500/30 shadow-[0_0_15px_rgba(239,68,68,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-red-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Gider</span><div className="p-1.5 bg-red-500/20 rounded-lg text-red-400 no-print"><TrendingDown size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{gider.toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-red-200 mt-1">(Dönem içinde eklenen giderler)</div>
+                </div>
+                <div className="bg-emerald-900/20 p-5 rounded-xl border border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-emerald-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Net Kar</span><div className="p-1.5 bg-emerald-500/20 rounded-lg text-emerald-400 no-print"><Tag size={18}/></div></div>
+                    <div className={`text-2xl font-bold ${netKar >= 0 ? 'text-emerald-400' : 'text-red-400'} print:text-black`}>{netKar.toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-emerald-200 mt-1">(Ciro - Maliyet - Gider + devir borç tahsilatı)</div>
+                </div>
+                <div className="bg-green-900/20 p-5 rounded-xl border border-green-500/30 shadow-[0_0_15px_rgba(34,197,94,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-green-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Nakit</span><div className="p-1.5 bg-green-500/20 rounded-lg text-green-400 no-print"><Wallet size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{(paymentTotals.Nakit || 0).toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-green-200 mt-1">(Nakit siparişler + nakit tahsilatlar)</div>
+                </div>
+                <div className="bg-purple-900/20 p-5 rounded-xl border border-purple-500/30 shadow-[0_0_15px_rgba(168,85,247,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-purple-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Kredi Kartı</span><div className="p-1.5 bg-purple-500/20 rounded-lg text-purple-300 no-print"><CreditCard size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{(paymentTotals['K.Kartı'] || 0).toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-purple-200 mt-1">(Kredi kartı siparişler + tahsilatlar)</div>
+                </div>
+                <div className="bg-blue-900/20 p-5 rounded-xl border border-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-blue-100 text-sm font-extrabold uppercase tracking-wide print:text-black">IBAN</span><div className="p-1.5 bg-blue-500/20 rounded-lg text-blue-400 no-print"><TrendingUp size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{(paymentTotals.IBAN || 0).toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-blue-200 mt-1">(IBAN siparişler + tahsilatlar)</div>
+                </div>
+                <div className="bg-orange-900/20 p-5 rounded-xl border border-orange-500/30 shadow-[0_0_15px_rgba(249,115,22,0.15)] print:bg-white print:border-black print:shadow-none print:text-black">
+                    <div className="flex justify-between items-start mb-2"><span className="text-orange-100 text-sm font-extrabold uppercase tracking-wide print:text-black">Borç</span><div className="p-1.5 bg-orange-500/20 rounded-lg text-orange-400 no-print"><CreditCard size={18}/></div></div>
+                    <div className="text-2xl font-bold text-white print:text-black">{(paymentTotals['Borç'] || 0).toLocaleString('tr-TR')} ₺</div>
+                    <div className="text-xs text-orange-200 mt-1">(Teslim edilen borç siparişler)</div>
+                </div>
             </div>
 
             <div className="flex flex-col lg:flex-row gap-6 items-start">
                 <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 shadow-lg flex flex-col h-[calc(100vh-350px)] min-h-[500px] print:h-auto print:bg-white print:border-none print:shadow-none">
                     <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>{ setNewExpense({ title: '', amount: '', category: 'Genel', date: serverDate || getLocalDateString() }); setShowExpenseModal(true); }} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
                     {categoryFilter !== 'all' && (<div className="bg-blue-900/40 border-b border-blue-500/30 p-3 flex justify-between items-center px-6 print:bg-gray-100 print:text-black print:border-black"><span className="text-blue-200 text-sm font-medium flex items-center gap-2 print:text-black"><Filter size={14}/> Şu an filtreleniyor: <span className="font-bold text-white print:text-black">{categoryFilter}</span></span><span className="text-white font-bold text-lg print:text-black">Toplam: {stats.filteredTotal} ₺</span></div>)}
-                    <div className="flex-1 overflow-y-auto p-4 space-y-3 pr-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-600 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent print:overflow-visible print:space-y-0">
-                        {stats.transactions.length === 0 ? (<div className="text-center text-gray-500 mt-10 print:text-black">Bu kriterlere uygun işlem bulunamadı.</div>) : (stats.transactions.map((t, idx) => {
-                            let bgColor = 'bg-gray-750';
-                            let iconBg = 'bg-gray-700/50 text-gray-400';
+                    <div className="flex-1 overflow-y-auto pr-1 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-600 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent print:overflow-visible">
+                        {stats.transactions.length === 0 ? (<div className="text-center text-gray-500 py-10 print:text-black">Bu kriterlere uygun işlem bulunamadı.</div>) : (stats.transactions.map((t, idx) => {
                             let textColor = 'text-green-400';
                             let icon = '📦';
                             
                             if (t.type === 'Tahsilat') {
-                                bgColor = 'bg-green-900/20 hover:bg-green-900/30 border-green-700/50';
-                                iconBg = 'bg-green-900/50 text-green-400';
                                 textColor = 'text-green-400';
                                 icon = '💵';
                             } else if (t.type === 'Gider') {
-                                bgColor = 'bg-red-900/20 hover:bg-red-900/30 border-red-700/50';
-                                iconBg = 'bg-red-900/50 text-red-400';
                                 textColor = 'text-red-400';
                                 icon = '📉';
                             } else if (t.type === 'Borç Kaydı') {
-                                bgColor = 'bg-orange-900/20 hover:bg-orange-900/30 border-orange-700/50';
-                                iconBg = 'bg-orange-900/50 text-orange-400';
                                 textColor = 'text-orange-400';
                                 icon = '💳';
                             } else if (t.type === 'Gelir') {
-                                bgColor = 'bg-blue-900/20 hover:bg-blue-900/30 border-blue-700/50';
-                                iconBg = 'bg-blue-900/50 text-blue-400';
                                 textColor = 'text-green-400';
                                 icon = '📦';
                             }
                             
                             const canEdit = isEditableTransaction(t);
                             return (
-                                <div key={idx} className={`flex justify-between items-center p-3 ${bgColor} rounded-lg transition-colors border border-gray-700/50 print:bg-white print:border-b print:border-gray-300 print:rounded-none`}>
-                                    <div className="flex items-center gap-3">
-                                        <div className={`p-2 rounded-full no-print text-lg ${iconBg}`}>{icon}</div>
-                                        <div>
-                                            <div className="text-white font-medium print:text-black">{t.desc}</div>
-                                            <div className="text-xs text-gray-500 print:text-black">{new Date(t.date).toLocaleString()} • {t.category} • {t.method}</div>
+                                <div key={idx} className="flex justify-between items-center gap-3 px-4 py-2 border-b border-gray-700/50 hover:bg-gray-750 transition-colors print:bg-white print:border-gray-300 print:rounded-none">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <span className="no-print text-sm leading-none">{icon}</span>
+                                        <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
+                                            <span className="text-sm text-white font-medium print:text-black">{t.desc}</span>
+                                            <span className="text-xs text-gray-500 print:text-black">{new Date(t.date).toLocaleString()} • {t.category} • {t.method}</span>
                                         </div>
                                     </div>
-                                    <div className="flex items-center gap-2">
-                                        <div className={`font-bold ${textColor} print:text-black`}>{t.type==='Gider'?'-':'+'}{t.amount} ₺</div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <span className={`text-sm font-bold ${textColor} print:text-black`}>{t.type==='Gider'?'-':'+'}{t.amount} ₺</span>
                                         {canEdit && (
                                             <div className="flex items-center gap-1 no-print">
-                                                <button onClick={() => openEditModal(t)} className="p-1.5 rounded bg-gray-700/60 hover:bg-gray-600 text-white" title="Düzenle">
-                                                    <Edit2 size={14} />
+                                                <button onClick={() => openEditModal(t)} className="p-1 rounded bg-gray-700/60 hover:bg-gray-600 text-white" title="Düzenle">
+                                                    <Edit2 size={13} />
                                                 </button>
-                                                <button onClick={() => requestDeleteTransaction(t.sourceId, t)} className="p-1.5 rounded bg-red-600/70 hover:bg-red-600 text-white" title="Sil">
-                                                    <Trash2 size={14} />
+                                                <button onClick={() => requestDeleteTransaction(t.sourceId, t)} className="p-1 rounded bg-red-600/70 hover:bg-red-600 text-white" title="Sil">
+                                                    <Trash2 size={13} />
                                                 </button>
                                             </div>
                                         )}

@@ -113,8 +113,12 @@ test('manual debt route persists date, note and normalized debt payment method',
     saved.push(this);
     return this;
   };
+  Order.startSession = async () => ({
+    withTransaction: async (work) => work(),
+    endSession: async () => {}
+  });
 
-  const router = debtsRoutes({ Order, Payment: {}, Customer, BulkSale: {}, Expense: {} });
+  const router = debtsRoutes({ Order, Payment: {}, Customer, Expense: {} });
   await withServer('/api/debts', router, async (baseUrl) => {
     const res = await fetch(`${baseUrl}/manual`, {
       method: 'POST',
@@ -180,9 +184,8 @@ test('finance stats exposes manual debt and borrow categories and validates date
   const Payment = { find: () => chainable([]) };
   const Expense = { find: () => chainable([]) };
   const Product = { find: () => chainable([]) };
-  const BulkSale = { find: () => chainable([]) };
 
-  const router = financeRoutes({ Order, Payment, Expense, Product, BulkSale });
+  const router = financeRoutes({ Order, Payment, Expense, Product });
   await withServer('/api/finance', router, async (baseUrl) => {
     const invalidRes = await fetch(`${baseUrl}/stats?startDate=2026-01-01`);
     assert.equal(invalidRes.status, 400);
@@ -229,9 +232,8 @@ test('payment route stores the supplied collection date', async () => {
     items: []
   }];
   const Order = { find: () => chainable(debtOrders) };
-  const BulkSale = { find: () => chainable([]) };
 
-  const router = paymentsRoutes({ Payment, Order, BulkSale });
+  const router = paymentsRoutes({ Payment, Order });
   await withServer('/api/payments', router, async (baseUrl) => {
     const res = await fetch(`${baseUrl}/`, {
       method: 'POST',

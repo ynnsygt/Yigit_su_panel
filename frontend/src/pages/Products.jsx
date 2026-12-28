@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Plus, Trash2, FileDown, AlertOctagon } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import { validateRequired, validateAmount } from '../utils/appHelpers';
 import { formatCurrencyForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
@@ -23,19 +24,23 @@ const Products = () => {
   const [wasteModal, setWasteModal] = useState({ show: false, product: null });
   const [wasteData, setWasteData] = useState({ quantity: '', reason: 'Bozuk/Kırık' });
 
+  const nextProductsRequest = useLatestRequest();
   const fetchProducts = useCallback(async () => { 
+    const isLatest = nextProductsRequest();
     setIsLoading(true); 
     setLoadError('');
     try { 
       const res = await axios.get(`${API_URL}/api/products`); 
+      if (!isLatest()) return;
       setProducts(res.data); 
     } catch (error) { 
-      console.error("Hata:", error);
+      if (!isLatest()) return;
+      console.error('Hata:', error);
       setLoadError(getApiErrorMessage(error, 'Ürünler yüklenemedi'));
     } finally { 
-      setIsLoading(false); 
+      if (isLatest()) setIsLoading(false); 
     } 
-  }, []);
+  }, [nextProductsRequest]);
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
   
   const handleUpdateProduct = async (id, updatedData, successMsg = "Güncelleme başarılı") => { 
@@ -132,30 +137,35 @@ const Products = () => {
   };
 
   const handleExportToExcel = () => {
-    const totalStock = products.reduce((sum, p) => sum + p.stock, 0);
-    const totalValue = products.reduce((sum, p) => sum + (p.stock * p.unitPrice), 0);
+    const totalStock = products.reduce((sum, p) => sum + (Number(p.stock) || 0), 0);
+    const totalValue = products.reduce((sum, p) => sum + ((Number(p.stock) || 0) * (Number(p.unitPrice) || 0)), 0);
+    const totalSaleValue = products.reduce((sum, p) => sum + ((Number(p.stock) || 0) * (Number(p.salePrice) || 0)), 0);
+    const lowStockCount = products.filter(p => (Number(p.stock) || 0) < 20).length;
 
     const productRows = products.map((p, index) => ([
       index + 1,
       p.name,
-      p.category || 'Su',
+      p.category || 'Genel',
       p.stock,
       formatCurrencyForExcel(p.unitPrice || 0),
       formatCurrencyForExcel(p.salePrice || 0),
-      formatCurrencyForExcel((p.stock || 0) * (p.unitPrice || 0))
+      formatCurrencyForExcel((p.stock || 0) * (p.unitPrice || 0)),
+      formatCurrencyForExcel((p.stock || 0) * (p.salePrice || 0))
     ]));
 
     const summaryRows = [
       ['Toplam Ürün Sayısı', products.length],
       ['Toplam Stok Adedi', totalStock],
-      ['Toplam Stok Değeri', formatCurrencyForExcel(totalValue)],
+      ['Toplam Stok (Maliyet) Değeri', formatCurrencyForExcel(totalValue)],
+      ['Toplam Satış Değeri', formatCurrencyForExcel(totalSaleValue)],
+      ['Düşük Stoklu Ürün (<20)', lowStockCount],
       ['Tarih Aralığı', 'Tüm Zamanlar']
     ];
 
     const sections = [
       {
         title: 'ÜRÜN LİSTESİ',
-        headers: ['Sıra', 'Ürün', 'Kategori', 'Stok', 'Birim ₺', 'Satış ₺', 'Stok ₺'],
+        headers: ['Sıra', 'Ürün', 'Kategori', 'Stok', 'Birim Fiyat', 'Satış Fiyatı', 'Stok Maliyet Değeri', 'Stok Satış Değeri'],
         rows: productRows
       },
       addSummarySection(summaryRows)
@@ -163,6 +173,9 @@ const Products = () => {
 
     exportSectionedExcelWithToast(sections, 'Ürünler', 'urunler', showToast);
   };
+
+  const totalStockValue = products.reduce((sum, p) => sum + (p.stock || 0) * (p.unitPrice || 0), 0);
+  const totalSaleValue = products.reduce((sum, p) => sum + (p.stock || 0) * (p.salePrice || 0), 0);
 
   if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
@@ -173,7 +186,14 @@ const Products = () => {
       <ConfirmationModal isOpen={deleteModal.show} message="Bu ürünü silmek istediğinize emin misiniz? Bu işlem geri alınamaz." onConfirm={() => confirmDelete(handleDeleteProduct)} onCancel={cancelDelete}/>
       
       <div className="flex justify-between items-center mb-8 no-print">
-        <div><h1 className="text-3xl font-bold">Ürün Yönetimi</h1></div>
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold">Ürün Yönetimi</h1>
+          <div className="text-sm bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-gray-300">
+            Toplam Stok Değeri: <span className="font-semibold text-white">{formatCurrencyForExcel(totalStockValue)}</span>
+            <span className="mx-2 text-gray-500">•</span>
+            Toplam Satış Değeri: <span className="font-semibold text-blue-400">{formatCurrencyForExcel(totalSaleValue)}</span>
+          </div>
+        </div>
         <div className="flex gap-2">
           <button onClick={handleExportToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium"><FileDown size={20}/> Excel İndir</button>
           <button onClick={() => setShowForm(!showForm)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 shadow-lg"><Plus size={20} /> Yeni Ürün Ekle</button>

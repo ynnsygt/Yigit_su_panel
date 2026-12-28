@@ -1,12 +1,8 @@
-const {
-    getBulkSaleDeliveryEvents,
-    filterBulkSaleEventsByRange,
-    getBulkSaleDeliveredValue,
-    getBulkSaleDeliveredQuantity
-} = require('./bulkSaleHelpers');
-const { normalizePaymentMethod } = require('./paymentMethods');
+const { normalizePaymentMethod, PAYMENT_METHODS } = require('./paymentMethods');
 const {
     isDeliveredOrder,
+    isDebtOrder,
+    filterDebtOrders,
     calculateCustomerDebts
 } = require('./debtHelpers');
 
@@ -15,9 +11,10 @@ const toNumber = (value) => {
     return Number.isFinite(num) ? num : 0;
 };
 
-const isCancelledBulkSale = (bulkSale) => Boolean(bulkSale) && (bulkSale.isCancelled === true || bulkSale.status === 'İptal');
-
-const isActiveBulkSale = (bulkSale) => Boolean(bulkSale) && !isCancelledBulkSale(bulkSale);
+const isManualDebtOrder = (order) => Boolean(order)
+    && Array.isArray(order.items)
+    && order.items.length === 0
+    && normalizePaymentMethod(order.paymentMethod) === 'Borç';
 
 const buildProductCostMap = (products = []) => {
     const map = {};
@@ -39,55 +36,13 @@ const resolveUnitCost = (source, productCostMap = {}) => {
     return productId ? toNumber(productCostMap[productId]) : 0;
 };
 
-const summarizeCancelledBulkSales = (bulkSales = [], bulkRange = null) => {
-    const cancelledSales = (bulkSales || []).filter((bulkSale) => {
-        if (!isCancelledBulkSale(bulkSale)) return false;
-        if (!bulkRange?.start || !bulkRange?.end) return true;
-
-        const date = new Date(bulkSale.cancelledAt || bulkSale.updatedAt || bulkSale.createdAt);
-        if (Number.isNaN(date.getTime())) return false;
-        return date >= new Date(bulkRange.start) && date <= new Date(bulkRange.end);
-    });
-    let totalAmount = 0;
-    let deliveredValue = 0;
-    let deliveredQuantity = 0;
-    let remainingQuantity = 0;
-    let remainingValue = 0;
-
-    cancelledSales.forEach((bulkSale) => {
-        totalAmount += toNumber(bulkSale.totalAmount);
-        (bulkSale.items || []).forEach((item) => {
-            const quantity = toNumber(item.quantity);
-            const delivered = toNumber(item.delivered);
-            const unitPrice = toNumber(item.unitPrice);
-            const remaining = Math.max(quantity - delivered, 0);
-            deliveredQuantity += delivered;
-            deliveredValue += delivered * unitPrice;
-            remainingQuantity += remaining;
-            remainingValue += remaining * unitPrice;
-        });
-    });
-
-    return {
-        count: cancelledSales.length,
-        totalAmount,
-        deliveredValue,
-        deliveredQuantity,
-        remainingQuantity,
-        remainingValue
-    };
-};
-
 const calculateFinanceStats = ({
     orders = [],
     payments = [],
     expenses = [],
-    bulkSales = [],
     products = [],
-    bulkRange = null,
     debtOrders,
-    debtPayments,
-    debtBulkSales
+    debtPayments
 } = {}) => {
     const deliveredOrders = (orders || []).filter(isDeliveredOrder);
     const activePayments = (payments || []).filter((payment) => payment && !payment.writtenOff);
@@ -98,10 +53,34 @@ const calculateFinanceStats = ({
     let orderRevenue = 0;
     let orderCost = 0;
     let orderQuantity = 0;
+    const paymentMethodTotals = Object.fromEntries(
+        PAYMENT_METHODS.map((method) => [method, 0])
+    );
+
+    const allDebtOrders = Array.isArray(debtOrders) ? debtOrders : filterDebtOrders(orders);
+    const manualDebtTotals = {};
+    const totalDebtTotals = {};
+
+    (allDebtOrders || []).forEach((order) => {
+        if (!isDebtOrder(order)) return;
+        if (order.customerId === undefined || order.customerId === null) return;
+        const id = String(order.customerId);
+        const amount = toNumber(order.totalAmount);
+        totalDebtTotals[id] = (totalDebtTotals[id] || 0) + amount;
+        if (isManualDebtOrder(order)) {
+            manualDebtTotals[id] = (manualDebtTotals[id] || 0) + amount;
+        }
+    });
 
     deliveredOrders.forEach((order) => {
+        if (isManualDebtOrder(order)) return;
         const items = Array.isArray(order.items) ? order.items : [];
-        orderRevenue += toNumber(order.totalAmount);
+        const orderAmount = toNumber(order.totalAmount);
+        const method = normalizePaymentMethod(order.paymentMethod);
+        orderRevenue += orderAmount;
+        if (PAYMENT_METHODS.includes(method)) {
+            paymentMethodTotals[method] += orderAmount;
+        }
 
         items.forEach((item) => {
             const quantity = toNumber(item.quantity);
@@ -110,97 +89,73 @@ const calculateFinanceStats = ({
             orderQuantity += quantity;
         });
 
-        if (normalizePaymentMethod(order.paymentMethod) === 'Borç') {
-            debtSales += toNumber(order.totalAmount);
+        if (method === 'Borç') {
+            debtSales += orderAmount;
         } else {
-            directSales += toNumber(order.totalAmount);
+            directSales += orderAmount;
         }
     });
 
-    let bulkSalesIncome = 0;
-    let bulkCashSales = 0;
-    let bulkDebtSales = 0;
-    let bulkCost = 0;
-    let bulkQuantity = 0;
-
-    (bulkSales || []).forEach((bulkSale) => {
-        const events = filterBulkSaleEventsByRange(
-            getBulkSaleDeliveryEvents(bulkSale),
-            bulkRange
-        );
-        const isDebtSale = normalizePaymentMethod(bulkSale.paymentMethod) === 'Borç';
-
-        events.forEach((event) => {
-            if (event.quantity === 0) return;
-            const unitPrice = event.unitPrice;
-            const unitCost = resolveUnitCost(event, productCostMap);
-            const value = event.quantity * unitPrice;
-            bulkSalesIncome += value;
-            bulkCost += event.quantity * unitCost;
-            bulkQuantity += event.quantity;
-            if (isDebtSale) {
-                bulkDebtSales += value;
-            } else {
-                bulkCashSales += value;
+    let manualDebtCollections = 0;
+    activePayments.forEach((payment) => {
+        const method = normalizePaymentMethod(payment.method);
+        const amount = toNumber(payment.amount);
+        if (method !== 'Borç' && PAYMENT_METHODS.includes(method)) {
+            paymentMethodTotals[method] += amount;
+        }
+        if (method !== 'Borç') {
+            const id = payment.customerId === undefined || payment.customerId === null
+                ? null
+                : String(payment.customerId);
+            if (id && totalDebtTotals[id] > 0) {
+                const manualShare = (manualDebtTotals[id] || 0) / totalDebtTotals[id];
+                manualDebtCollections += amount * manualShare;
             }
-        });
+        }
     });
 
     const collections = activePayments.reduce((acc, payment) => acc + toNumber(payment.amount), 0);
-    const grossSales = orderRevenue + bulkSalesIncome;
+    const grossSales = orderRevenue;
     const totalSales = grossSales;
-    const cashInflow = directSales + bulkCashSales + collections;
+    const cashInflow = directSales + collections;
     const totalExpense = (expenses || []).reduce((acc, expense) => acc + toNumber(expense.amount), 0);
-    const totalCost = orderCost + bulkCost;
-    const totalQuantity = orderQuantity + bulkQuantity;
+    const totalCost = orderCost;
+    const totalQuantity = orderQuantity;
     const unitCost = totalQuantity > 0 ? totalCost / totalQuantity : 0;
     const grossProfit = grossSales - totalCost;
-    const netProfit = grossProfit - totalExpense;
+    const netProfit = grossProfit - totalExpense + manualDebtCollections;
     const currentCash = cashInflow - totalExpense;
 
     const debtSourceOrders = debtOrders !== undefined ? debtOrders : orders;
     const debtSourcePayments = debtPayments !== undefined ? debtPayments : payments;
-    const debtSourceBulkSales = debtBulkSales !== undefined ? debtBulkSales : bulkSales;
-    const debtsByCustomer = calculateCustomerDebts(
-        debtSourceOrders,
-        debtSourcePayments,
-        debtSourceBulkSales
-    );
+    const debtsByCustomer = calculateCustomerDebts(debtSourceOrders, debtSourcePayments);
     const totalOutstandingDebt = Object.values(debtsByCustomer).reduce((sum, entry) => sum + entry.remaining, 0);
-    const cancelledBulkSales = summarizeCancelledBulkSales(bulkSales, bulkRange);
 
     return {
         totalSales,
         grossSales,
         directSales,
         debtSales,
+        paymentMethodTotals,
         collections,
         cashInflow,
-        bulkSalesIncome,
-        bulkCashSales,
-        bulkDebtSales,
         totalExpense,
         totalOutstandingDebt,
         debtsByCustomer,
         netProfit,
         grossProfit,
+        manualDebtCollections,
         currentCash,
         totalCost,
         unitCost,
-        totalQuantity,
-        cancelledBulkSales
+        totalQuantity
     };
 };
 
 module.exports = {
     isDeliveredOrder,
-    isCancelledBulkSale,
-    isActiveBulkSale,
     buildProductCostMap,
     resolveUnitCost,
-    getBulkSaleDeliveredValue,
-    getBulkSaleDeliveredQuantity,
     calculateCustomerDebts,
-    summarizeCancelledBulkSales,
     calculateFinanceStats
 };

@@ -8,7 +8,7 @@
 - Sipariş oluşturma, teslim ve borç kaydı
 - Müşteri ve borç/tahsilat takibi
 - Gider, gelir ve finansal durum raporları
-- Dashboard ve toplu satış yönetimi
+- Sipariş, müşteri, ürün, cari, finans ve rapor yönetimi
 - Excel dışa aktarma ve yazdırma desteği
 
 ## Gereksinimler
@@ -89,10 +89,10 @@ backend/
   backup-database.js     # JSON yedekleme script'i
   DATABASE_MANAGEMENT.md # Veritabanı ve yedekleme notları
 frontend/
-  src/pages/             # Dashboard, ürün, müşteri, sipariş, borç, finans, toplu satış
+  src/pages/             # Sipariş, müşteri, ürün, cari, finans, rapor
   src/components/        # Paylaşılan bileşenler
   src/hooks/             # useServerClock, useToast, useConfirmation vb.
-  src/utils/             # Formatter, Excel, dashboard ve rapor helper'ları
+  src/utils/             # Formatter, Excel ve rapor helper'ları
   tests/                 # Frontend yardımcı testleri
 start-dev.js             # MongoDB kontrolü ve geliştirme başlatıcı
 ecosystem.config.js      # PM2 tek instance (fork) yapılandırması

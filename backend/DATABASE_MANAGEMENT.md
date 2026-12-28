@@ -4,7 +4,7 @@
 
 Varsayılan MongoDB adresi `mongodb://localhost:27017/su_takip_db` şeklindedir. Bağlantı adresi `backend/.env` içindeki `MONGO_URI` ile değiştirilebilir.
 
-Kullanılan koleksiyonlar: `products`, `customers`, `orders`, `payments`, `expenses`, `bulksales`.
+Kullanılan koleksiyonlar: `products`, `customers`, `orders`, `payments`, `expenses`.
 
 ## Yedekleme
 

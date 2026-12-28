@@ -9,13 +9,13 @@ const productId = '507f1f77bcf86cd799439012';
 test('payment method schemas accept only the four supported methods', () => {
     assert.deepEqual(PAYMENT_METHODS, ['Nakit', 'K.Kartı', 'IBAN', 'Borç']);
 
-    for (const method of ['Nakit', 'Kredi Kartı', 'Kart', 'IBAN', 'Havale/IBAN', 'Borç']) {
+    for (const method of ['Nakit', 'Kredi Kartı', 'Kart', 'IBAN', 'Havale/IBAN']) {
         const result = schemas.paymentCreate.safeParse({ customerId, amount: '50', method });
         assert.equal(result.success, true, method);
         assert.ok(PAYMENT_METHODS.includes(result.data.method));
     }
 
-    for (const method of ['Çek', 'Diğer', 'Bilinmeyen']) {
+    for (const method of ['Borç', 'Çek', 'Diğer', 'Bilinmeyen']) {
         const result = schemas.paymentCreate.safeParse({ customerId, amount: 50, method });
         assert.equal(result.success, false, method);
         assert.match(result.error.issues[0].message, /Geçersiz/);

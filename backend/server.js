@@ -1,3 +1,4 @@
+require('dotenv').config();
 process.env.TZ = process.env.TZ || 'Europe/Istanbul';
 
 const express = require('express');
@@ -8,7 +9,6 @@ const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
-require('dotenv').config();
 const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
 const { idempotency, createMongoStore } = require('./middleware/idempotency');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandlers');
@@ -50,7 +50,10 @@ const limiter = rateLimit({
     message: { error: 'Çok fazla istek gönderildi, lütfen daha sonra tekrar deneyin.', code: 'RATE_LIMIT_EXCEEDED' }
 });
 app.use('/api/', limiter);
-app.use('/api', apiKeyAuth({ apiKey: process.env.API_KEY }));
+app.use('/api', apiKeyAuth({
+    apiKey: process.env.API_KEY,
+    allowMissingKey: process.env.NODE_ENV !== 'production'
+}));
 
 app.use(express.json({ limit: '1mb' }));
 app.use(idempotency({ store: createMongoStore({ model: IdempotencyKey }) }));
@@ -104,29 +107,24 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const BulkSale = require('./models/BulkSale');
 
-const productsRoutes = require('./routes/products')({ Product, Expense, Order, BulkSale });
-const customersRoutes = require('./routes/customers')({ Customer, Order, Payment, BulkSale });
-const ordersRoutes = require('./routes/orders')({ Order, Product, Customer });
-const paymentsRoutes = require('./routes/payments')({ Payment, Order, BulkSale, Customer });
+const productsRoutes = require('./routes/products')({ Product, Expense, Order });
+const customersRoutes = require('./routes/customers')({ Customer, Order, Payment });
+const ordersRoutes = require('./routes/orders')({ Order, Product, Customer, Payment });
+const paymentsRoutes = require('./routes/payments')({ Payment, Order, Customer });
 const expensesRoutes = require('./routes/expenses')({ Expense });
-const bulkSalesRoutes = require('./routes/bulk-sales')({ BulkSale, Product, Expense, Customer });
-const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, BulkSale, Expense });
-const reportsRoutes = require('./routes/reports')({ Order, Product, Payment, Expense, BulkSale });
-const financeRoutes = require('./routes/finance')({ Order, Payment, Expense, Product, BulkSale });
-const dashboardRoutes = require('./routes/dashboard')({ Order, Payment, Expense, Product, BulkSale });
+const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, Expense });
+const reportsRoutes = require('./routes/reports')({ Order, Product, Payment, Expense });
+const financeRoutes = require('./routes/finance')({ Order, Payment, Expense, Product });
 
 app.use('/api/products', productsRoutes);
 app.use('/api/customers', customersRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/payments', paymentsRoutes);
 app.use('/api/expenses', expensesRoutes);
-app.use('/api/bulk-sales', bulkSalesRoutes);
 app.use('/api/debts', debtsRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/finance', financeRoutes);
-app.use('/api', dashboardRoutes);
 
 app.get('/api/system/time', (req, res) => {
     const now = new Date();
@@ -219,6 +217,12 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 const startServer = async () => {
     logTimezoneInfo();
+    if (process.env.NODE_ENV === 'production' && !String(process.env.API_KEY || '').trim()) {
+        throw new Error('Production ortamında API_KEY tanımlanmalıdır.');
+    }
+    if (process.env.NODE_ENV !== 'production' && !String(process.env.API_KEY || '').trim()) {
+        logger.warn('api_key_missing_dev', { message: 'API_KEY tanımlı değil; geliştirme ortamında API koruması devre dışı.' });
+    }
     await connectDatabase();
     const isBackupWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
     if (isBackupWorker) scheduleDailyBackup();

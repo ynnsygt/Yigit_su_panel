@@ -1,4 +1,3 @@
-const { getBulkSaleDeliveryEvents } = require('./bulkSaleHelpers');
 const { normalizePaymentMethod } = require('./paymentMethods');
 
 const toNumber = (value) => {
@@ -15,17 +14,7 @@ const isDebtOrder = (order) => isDeliveredOrder(order)
 
 const filterDebtOrders = (orders = []) => (orders || []).filter(isDebtOrder);
 
-const getBulkSaleDebtValue = (bulkSale) => {
-    if (!bulkSale || bulkSale.debtWrittenOff) return 0;
-    if (normalizePaymentMethod(bulkSale.paymentMethod) !== 'Borç') return 0;
-
-    return getBulkSaleDeliveryEvents(bulkSale).reduce(
-        (sum, event) => sum + toNumber(event.quantity) * toNumber(event.unitPrice),
-        0
-    );
-};
-
-const calculateCustomerDebts = (orders = [], payments = [], bulkSales = []) => {
+const calculateCustomerDebts = (orders = [], payments = []) => {
     const debts = {};
     const ensure = (customerId) => {
         const key = String(customerId);
@@ -39,14 +28,6 @@ const calculateCustomerDebts = (orders = [], payments = [], bulkSales = []) => {
         if (!isDebtOrder(order)) return;
         if (order.customerId === undefined || order.customerId === null) return;
         ensure(order.customerId).debt += toNumber(order.totalAmount);
-    });
-
-    (bulkSales || []).forEach((bulkSale) => {
-        const debtValue = getBulkSaleDebtValue(bulkSale);
-        if (debtValue <= 0) return;
-        const customerId = bulkSale.customer?._id;
-        if (customerId === undefined || customerId === null) return;
-        ensure(customerId).debt += debtValue;
     });
 
     (payments || []).forEach((payment) => {
@@ -66,6 +47,5 @@ module.exports = {
     isDeliveredOrder,
     isDebtOrder,
     filterDebtOrders,
-    getBulkSaleDebtValue,
     calculateCustomerDebts
 };

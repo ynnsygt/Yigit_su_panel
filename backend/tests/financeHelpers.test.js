@@ -2,8 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   calculateFinanceStats,
-  calculateCustomerDebts,
-  getBulkSaleDeliveredValue
+  calculateCustomerDebts
 } = require('../utils/financeHelpers');
 
 test('calculateFinanceStats computes delivered revenue, cost, profit, and per-customer debt', () => {
@@ -22,85 +21,66 @@ test('calculateFinanceStats computes delivered revenue, cost, profit, and per-cu
     }
   ];
 
-  const payments = [{ customerId: 'c1', amount: 40 }];
+  const payments = [{ customerId: 'c1', amount: 40, method: 'Nakit' }];
   const expenses = [{ amount: 50 }];
-  const bulkSales = [
-    {
-      status: 'Kısmi Teslim',
-      items: [
-        {
-          product: { _id: 'p2' },
-          quantity: 3,
-          delivered: 2,
-          unitPrice: 30
-        }
-      ]
-    }
-  ];
   const products = [
-    { _id: 'p1', unitPrice: 30 },
-    { _id: 'p2', unitPrice: 20 }
+    { _id: 'p1', unitPrice: 30 }
   ];
 
-  const stats = calculateFinanceStats({ orders, payments, expenses, bulkSales, products });
+  const stats = calculateFinanceStats({ orders, payments, expenses, products });
 
   assert.equal(stats.directSales, 200);
   assert.equal(stats.collections, 40);
-  assert.equal(stats.bulkSalesIncome, 60);
-  assert.equal(stats.totalSales, 360);
-  assert.equal(stats.grossSales, 360);
-  assert.equal(stats.cashInflow, 300);
+  assert.deepEqual(stats.paymentMethodTotals, {
+    Nakit: 240,
+    'K.Kartı': 0,
+    IBAN: 0,
+    Borç: 100
+  });
+  assert.equal(stats.totalSales, 300);
+  assert.equal(stats.grossSales, 300);
+  assert.equal(stats.cashInflow, 240);
   assert.equal(stats.totalExpense, 50);
   assert.equal(stats.totalOutstandingDebt, 60);
-  assert.equal(stats.totalCost, 130);
-  assert.equal(stats.totalQuantity, 5);
-  assert.equal(stats.unitCost, 26);
-  assert.equal(stats.grossProfit, 230);
-  assert.equal(stats.netProfit, 180);
-  assert.equal(stats.currentCash, 250);
+  assert.equal(stats.totalCost, 90);
+  assert.equal(stats.totalQuantity, 3);
+  assert.equal(stats.unitCost, 30);
+  assert.equal(stats.grossProfit, 210);
+  assert.equal(stats.netProfit, 160);
+  assert.equal(stats.currentCash, 190);
 });
 
-test('cancelled and undelivered bulk sales are excluded from income and reported separately', () => {
-  const bulkSales = [
+test('manual debt orders stay out of revenue while their collections add to payment methods and net profit', () => {
+  const orders = [
     {
-      status: 'Kısmi Teslim',
-      items: [{ product: { _id: 'p1' }, quantity: 5, delivered: 2, unitPrice: 20 }]
+      customerId: 'manual-customer',
+      paymentMethod: 'Borç',
+      totalAmount: 75,
+      status: 'Teslim Edildi',
+      items: []
     },
     {
-      status: 'Bekleme',
-      items: [{ product: { _id: 'p1' }, quantity: 4, delivered: 0, unitPrice: 20 }]
-    },
-    {
-      status: 'İptal',
-      isCancelled: true,
-      totalAmount: 150,
-      items: [{ product: { _id: 'p1' }, quantity: 3, delivered: 1, unitPrice: 50 }]
-    },
-    {
-      status: 'İptal',
-      totalAmount: 80,
-      items: [{ product: { _id: 'p1' }, quantity: 2, delivered: 2, unitPrice: 40 }]
+      customerId: 'normal-customer',
+      paymentMethod: 'Borç',
+      totalAmount: 100,
+      status: 'Teslim Edildi',
+      items: [{ productId: 'p1', quantity: 2, price: 50, unitCost: 10 }]
     }
   ];
-  const products = [{ _id: 'p1', unitPrice: 10 }];
+  const payments = [
+    { customerId: 'manual-customer', amount: 40, method: 'Nakit' },
+    { customerId: 'normal-customer', amount: 30, method: 'IBAN' }
+  ];
 
-  const stats = calculateFinanceStats({ bulkSales, products });
+  const stats = calculateFinanceStats({ orders, payments });
 
-  assert.equal(stats.totalSales, 170);
-  assert.equal(stats.grossSales, 170);
-  assert.equal(stats.totalCost, 50);
-  assert.equal(stats.totalQuantity, 5);
+  assert.equal(stats.totalSales, 100);
+  assert.equal(stats.totalCost, 20);
+  assert.equal(stats.manualDebtCollections, 40);
   assert.equal(stats.netProfit, 120);
-
-  assert.deepEqual(stats.cancelledBulkSales, {
-    count: 2,
-    totalAmount: 230,
-    deliveredValue: 130,
-    deliveredQuantity: 3,
-    remainingQuantity: 2,
-    remainingValue: 100
-  });
-  assert.equal(getBulkSaleDeliveredValue(bulkSales[0]), 40);
+  assert.equal(stats.paymentMethodTotals.Nakit, 40);
+  assert.equal(stats.paymentMethodTotals.IBAN, 30);
+  assert.equal(stats.paymentMethodTotals['Borç'], 100);
 });
 
 test('outstanding debt is calculated per customer and overpayments do not offset other customers', () => {
@@ -137,8 +117,8 @@ test('debt stock can use all-time data while income and expense use the period d
   const periodPayments = [{ customerId: 'a', amount: 30 }];
   const products = [{ _id: 'p1', unitPrice: 20 }];
   const debtOrders = [
-    { customerId: 'a', paymentMethod: 'Borç', totalAmount: 100, items: [] },
-    { customerId: 'b', paymentMethod: 'Borç', totalAmount: 40, items: [] }
+    { customerId: 'a', paymentMethod: 'Borç', totalAmount: 100, items: [{ productId: 'p1', quantity: 1 }] },
+    { customerId: 'b', paymentMethod: 'Borç', totalAmount: 40, items: [{ productId: 'p1', quantity: 1 }] }
   ];
   const debtPayments = [{ customerId: 'a', amount: 30 }];
 
