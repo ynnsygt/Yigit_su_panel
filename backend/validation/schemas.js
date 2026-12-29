@@ -129,15 +129,13 @@ const wasteCreate = z.object({
 const expenseCreate = z.object({
     title: optionalString('Gider notu'),
     amount: positiveNumber('Gider tutarı'),
-    category: optionalString('Kategori'),
-    date: dateString('tarih').optional()
+    category: optionalString('Kategori')
 }).passthrough();
 
 const expenseUpdate = z.object({
     title: requiredString('Gider açıklaması').optional(),
     amount: positiveNumber('Gider tutarı').optional(),
-    category: optionalString('Kategori'),
-    date: dateString('tarih').optional()
+    category: optionalString('Kategori')
 }).passthrough();
 
 const manualDebtCreate = z.object({

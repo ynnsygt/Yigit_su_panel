@@ -29,7 +29,7 @@ const EXPENSE_CATEGORIES = [
 ];
 
 const Finance = () => {
-    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate, serverDate } = useServerClock();
+    const { isReady: isTimeReady, startDate, setStartDate, endDate, setEndDate } = useServerClock();
     const { toast, show: showToastMessage, close: closeToast } = useToast();
     const {
         confirmation: deleteModal,
@@ -57,7 +57,7 @@ const Finance = () => {
     });
     const [categoryFilter, setCategoryFilter] = useState('all'); 
     const [showExpenseModal, setShowExpenseModal] = useState(false);
-    const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel', date: getLocalDateString() });
+    const [newExpense, setNewExpense] = useState({ title: '', amount: '', category: 'Genel' });
     const [editModal, setEditModal] = useState({ show: false, transaction: null });
     const [editData, setEditData] = useState({ title: '', amount: '', category: 'Genel', method: 'Nakit', description: '', date: '' });
     const nextStatsRequest = useLatestRequest();
@@ -102,10 +102,9 @@ const Finance = () => {
         setIsSubmitting(true);
         try { 
             const payload = { ...newExpense, title: note || newExpense.category };
-            if (newExpense.date) payload.date = newExpense.date;
             await axios.post(`${API_URL}/api/expenses`, payload); 
             setShowExpenseModal(false); 
-            setNewExpense({ title: '', amount: '', category: 'Genel', date: serverDate || getLocalDateString() }); 
+            setNewExpense({ title: '', amount: '', category: 'Genel' }); 
             fetchStats({ startDate, endDate, category: categoryFilter }); 
             showToastMessage("Gider ekleme başarılı", 'success'); 
         } catch(err) { 
@@ -152,7 +151,6 @@ const Finance = () => {
                     amount,
                     category: editData.category
                 };
-                if (editData.date) payload.date = editData.date;
                 await axios.put(`${API_URL}/api/expenses/${t.sourceId}`, payload);
             } else if (t.sourceType === 'payment') {
                 const payload = {
@@ -350,7 +348,7 @@ const Finance = () => {
 
             <div className="flex flex-col lg:flex-row gap-6 items-start">
                 <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 shadow-lg flex flex-col h-[calc(100vh-350px)] min-h-[500px] print:h-auto print:bg-white print:border-none print:shadow-none">
-                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>{ setNewExpense({ title: '', amount: '', category: 'Genel', date: serverDate || getLocalDateString() }); setShowExpenseModal(true); }} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
+                    <div className="p-6 border-b border-gray-700 flex justify-between items-center print:border-black"><h2 className="text-xl font-bold text-white print:text-black">İşlem Hareketleri</h2><button onClick={()=>{ setNewExpense({ title: '', amount: '', category: 'Genel' }); setShowExpenseModal(true); }} disabled={isSubmitting} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 no-print"><Plus size={16}/> Gider Ekle</button></div>
                     {categoryFilter !== 'all' && (<div className="bg-blue-900/40 border-b border-blue-500/30 p-3 flex justify-between items-center px-6 print:bg-gray-100 print:text-black print:border-black"><span className="text-blue-200 text-sm font-medium flex items-center gap-2 print:text-black"><Filter size={14}/> Şu an filtreleniyor: <span className="font-bold text-white print:text-black">{categoryFilter}</span></span><span className="text-white font-bold text-lg print:text-black">Toplam: {stats.filteredTotal} ₺</span></div>)}
                     <div className="flex-1 overflow-y-auto pr-1 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-600 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent print:overflow-visible">
                         {stats.transactions.length === 0 ? (<div className="text-center text-gray-500 py-10 print:text-black">Bu kriterlere uygun işlem bulunamadı.</div>) : (stats.transactions.map((t, idx) => {
@@ -412,17 +410,16 @@ const Finance = () => {
                         {editModal.transaction.sourceType === 'expense' && (
                             <div className="space-y-3">
                                 <input type="text" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Gider açıklaması" value={editData.title} onChange={e => setEditData({ ...editData, title: e.target.value })} />
-                                <input type="number" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
+                                <input type="number" min="0" step="0.01" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
                                 <select className="w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.category} onChange={e => setEditData({ ...editData, category: e.target.value })}>
                                     <option value="Genel">Genel</option>
                                     {EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
                                 </select>
-                                <label className="block text-xs text-gray-400">Gider Tarihi<input type="date" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.date} onChange={e => setEditData({ ...editData, date: e.target.value })} /></label>
                             </div>
                         )}
                         {editModal.transaction.sourceType === 'payment' && (
                             <div className="space-y-3">
-                                <input type="number" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
+                                <input type="number" min="0" step="0.01" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
                                 <select className="w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.method} onChange={e => setEditData({ ...editData, method: e.target.value })}>
                                     <option value="Nakit">Nakit</option>
                                     <option value="IBAN">IBAN</option>
@@ -433,7 +430,7 @@ const Finance = () => {
                         )}
                         {editModal.transaction.sourceType === 'manual-debt' && (
                             <div className="space-y-3">
-                                <input type="number" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
+                                <input type="number" min="0" step="0.01" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Tutar (TL)" value={editData.amount} onChange={e => setEditData({ ...editData, amount: e.target.value })} />
                                 <input type="date" className="w-full bg-gray-700 text-white p-3 rounded outline-none" value={editData.date} onChange={e => setEditData({ ...editData, date: e.target.value })} />
                                 <input type="text" className="w-full bg-gray-700 text-white p-3 rounded outline-none" placeholder="Açıklama" value={editData.description} onChange={e => setEditData({ ...editData, description: e.target.value })} />
                             </div>

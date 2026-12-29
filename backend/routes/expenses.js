@@ -3,8 +3,7 @@ const {
     requireObjectId,
     requireString,
     optionalString,
-    requirePositiveNumber,
-    optionalDate
+    requirePositiveNumber
 } = require('../utils/validation');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { getQueryDateRange } = require('../utils/reportHelpers');
@@ -37,14 +36,13 @@ module.exports = ({ Expense }) => {
 
     router.post('/', validateBody(schemas.expenseCreate), async (req, res, next) => {
         try {
-            const expenseDate = req.body.date !== undefined ? optionalDate(req.body.date, 'tarih') : undefined;
             const category = req.body.category === undefined ? 'Genel' : (optionalString(req.body.category, 'Kategori').trim() || 'Genel');
             const note = optionalString(req.body.title, 'Gider notu');
             const newExpense = new Expense({
                 title: note?.trim() || category,
                 amount: requirePositiveNumber(req.body.amount, 'Gider tutarı'),
                 category,
-                date: expenseDate || new Date()
+                date: new Date()
             });
             await newExpense.save();
             res.status(201).json(newExpense);
@@ -60,7 +58,6 @@ module.exports = ({ Expense }) => {
             if (req.body.title !== undefined) update.title = requireString(req.body.title, 'Gider açıklaması');
             if (req.body.amount !== undefined) update.amount = requirePositiveNumber(req.body.amount, 'Gider tutarı');
             if (req.body.category !== undefined) update.category = optionalString(req.body.category, 'Kategori');
-            if (req.body.date !== undefined) update.date = optionalDate(req.body.date, 'tarih');
 
             const updatedExpense = await Expense.findByIdAndUpdate(id, update, { new: true, runValidators: true });
             if (!updatedExpense) return res.status(404).json({ error: 'Gider kaydı bulunamadı' });

@@ -9,7 +9,7 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const { createBackupDocument, verifyBackupDocument } = require('./utils/backupHelpers');
+const { createBackupDocument, verifyBackupDocument, getBackupDir } = require('./utils/backupHelpers');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
@@ -23,7 +23,7 @@ async function backupDatabase() {
         });
         console.log('✅ MongoDB Bağlantısı Başarılı\n');
 
-        const backupDir = path.join(__dirname, 'backups');
+        const backupDir = getBackupDir();
         if (!fs.existsSync(backupDir)) {
             await fs.promises.mkdir(backupDir, { recursive: true });
             console.log(`📁 Yedekleme klasörü oluşturuldu: ${backupDir}\n`);

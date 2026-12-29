@@ -1,8 +1,14 @@
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 
 const BACKUP_VERSION = 2;
 const CHUNK_SIZE = 500;
+const DEFAULT_BACKUP_DIR = path.join(__dirname, '..', 'backups');
+
+const getBackupDir = (override) => path.resolve(
+    override || process.env.BACKUP_DIR || DEFAULT_BACKUP_DIR
+);
 
 const computeCollectionsChecksum = (collections) => crypto
     .createHash('sha256')
@@ -129,6 +135,8 @@ const restoreBackupData = async ({ payload, models, replace = false, dryRun = fa
 
 module.exports = {
     BACKUP_VERSION,
+    DEFAULT_BACKUP_DIR,
+    getBackupDir,
     computeCollectionsChecksum,
     createBackupDocument,
     verifyBackupDocument,

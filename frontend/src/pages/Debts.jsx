@@ -225,8 +225,15 @@ const Debts = () => {
         if (!paymentId || isSubmitting) return;
         setIsSubmitting(true);
         try {
+            const deletedPayment = debtDetails.find(d => d._id === paymentId);
             await axios.delete(`${API_URL}/api/payments/${paymentId}`);
-            setDebtDetails(debtDetails.filter(d => d._id !== paymentId));
+            setDebtDetails(prev => prev.filter(d => d._id !== paymentId));
+            if (deletedPayment) {
+                setSelectedDebtor(prev => prev ? {
+                    ...prev,
+                    totalDebt: Number(((Number(prev.totalDebt) || 0) + (Number(deletedPayment.amount) || 0)).toFixed(2))
+                } : prev);
+            }
             fetchDebts(page, debouncedSearch);
             showToastMessage("Tahsilat kaydı başarıyla silindi", "success");
         } catch (err) {
@@ -400,7 +407,7 @@ const Debts = () => {
                             <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Telefon (Otomatik)</label><input type="text" disabled className="w-full bg-gray-900/50 border border-gray-700 text-gray-400 p-2.5 rounded-lg cursor-not-allowed" value={manualDebtData.phone || '-'} /></div>
                             <div className="grid grid-cols-2 gap-4">
                                 <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tarih</label><input type="date" className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500" value={manualDebtData.date} onChange={e => setManualDebtData({...manualDebtData, date: e.target.value})} /></div>
-                                <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tutar (TL)</label><input type="number" placeholder="0.00" className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500 font-bold text-lg" value={manualDebtData.amount} onChange={e => setManualDebtData({...manualDebtData, amount: e.target.value})} /></div>
+                                <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tutar (TL)</label><input type="number" min="0" step="0.01" placeholder="0.00" className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500 font-bold text-lg" value={manualDebtData.amount} onChange={e => setManualDebtData({...manualDebtData, amount: e.target.value})} /></div>
                             </div>
                             <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Açıklama (Opsiyonel)</label><input type="text" placeholder="Örn: 2025 Devir Bakiyesi, Elden Borç vb." className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500" value={manualDebtData.description} onChange={e => setManualDebtData({...manualDebtData, description: e.target.value})} /></div>
                         </div>

@@ -5,7 +5,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -164,19 +164,24 @@ let backupTimer = null;
 let server = null;
 let shuttingDown = false;
 
+const runBackup = (label = 'Otomatik yedekleme') => {
+    const backupScript = path.join(__dirname, 'backup-database.js');
+    console.log(`💾 ${label} başlatılıyor...`);
+    const child = spawn(process.execPath, [backupScript], { stdio: 'inherit' });
+    child.on('exit', (code) => {
+        if (code === 0) {
+            console.log(`✅ ${label} tamamlandı.`);
+        } else {
+            console.log(`⚠️ ${label} hata ile çıktı. Kod: ${code}`);
+        }
+    });
+    return child;
+};
+
 const scheduleDailyBackup = (hour = 2, minute = 0) => {
     const msUntilRun = getMsUntilTime(hour, minute, 0);
     backupTimer = setTimeout(() => {
-        const backupScript = path.join(__dirname, 'backup-database.js');
-        console.log('💾 Otomatik yedekleme başlatılıyor...');
-        const child = spawn(process.execPath, [backupScript], { stdio: 'inherit' });
-        child.on('exit', (code) => {
-            if (code === 0) {
-                console.log('✅ Otomatik yedekleme tamamlandı.');
-            } else {
-                console.log(`⚠️ Otomatik yedekleme hata ile çıktı. Kod: ${code}`);
-            }
-        });
+        runBackup();
         scheduleDailyBackup(hour, minute);
     }, msUntilRun);
     return backupTimer;
@@ -225,7 +230,12 @@ const startServer = async () => {
     }
     await connectDatabase();
     const isBackupWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
-    if (isBackupWorker) scheduleDailyBackup();
+    if (isBackupWorker) {
+        if (String(process.env.BACKUP_ON_START || 'true').toLowerCase() !== 'false') {
+            runBackup('Açılış yedeği');
+        }
+        scheduleDailyBackup();
+    }
     const PORT = process.env.PORT || 5000;
     server = app.listen(PORT, () => console.log(`🚀 Sunucu ${PORT} portunda çalışıyor...`));
 };

@@ -8,11 +8,11 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const { createBackupDocument, parseBackupFile, restoreBackupData } = require('./utils/backupHelpers');
+const { createBackupDocument, parseBackupFile, restoreBackupData, getBackupDir } = require('./utils/backupHelpers');
 const { withOptionalTransaction } = require('./utils/transaction');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
-const BACKUP_DIR = path.join(__dirname, 'backups');
+const BACKUP_DIR = getBackupDir();
 
 const models = {
     products: Product,

@@ -326,7 +326,7 @@ const Orders = () => {
       setShowPaymentModal(false);
       fetchData(1, false);
       if (method === 'Borç') {
-        showToastMessage('Borç kaydedildi. Borçlar sekmesine yönlendiriliyor...', 'success');
+        showToastMessage('Borç kaydedildi. Cariler sekmesine yönlendiriliyor...', 'success');
         setTimeout(() => {
           navigate('/debts');
         }, 1000);
@@ -487,7 +487,7 @@ const Orders = () => {
                     </div>
                     <div className="flex gap-4">
                         <div className="flex-1"><label className="text-sm text-gray-400 mb-1 block">Adet</label><input type="number" min="1" placeholder="Adet" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none text-sm" value={quantity} onChange={(e) => setQuantity(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
-                        <div className="flex-1 relative"><label className="text-sm text-gray-400 mb-1 block">Birim Fiyat (TL)</label><input type="number" placeholder="Fiyat" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none font-bold text-sm" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
+                        <div className="flex-1 relative"><label className="text-sm text-gray-400 mb-1 block">Birim Fiyat (TL)</label><input type="number" min="0" step="0.01" placeholder="Fiyat" className="w-full bg-gray-700 border border-gray-600 text-white p-2 rounded focus:border-blue-500 outline-none font-bold text-sm" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addToCart()}/></div>
                     </div>
                     <button onClick={addToCart} className="mt-auto bg-blue-600 hover:bg-blue-700 text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-colors">SEPETE EKLE ➡️</button>
                 </div>

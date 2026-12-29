@@ -10,7 +10,7 @@ Kullanılan koleksiyonlar: `products`, `customers`, `orders`, `payments`, `expen
 
 ### Otomatik yedekleme
 
-`backend/server.js`, sunucu çalışırken her gün saat 02:00'de `backup-database.js` script'ini başlatır.
+`backend/server.js`, sunucu açılırken ve her gün saat 02:00'de `backup-database.js` script'ini başlatır. Açılış yedeği `BACKUP_ON_START=false` ile kapatılabilir.
 
 ### Manuel yedekleme
 
@@ -18,7 +18,7 @@ Kullanılan koleksiyonlar: `products`, `customers`, `orders`, `payments`, `expen
 npm --prefix backend run db:backup
 ```
 
-Yedekler `backend/backups/backup_<tarih>.json` olarak kaydedilir. Script yalnızca son 5 yedeği tutar; daha eski dosyaları siler. `backend/backups/` klasörü Git tarafından yok sayılır.
+Yedekler `BACKUP_DIR` klasörüne `backup_<tarih>.json` olarak kaydedilir; `BACKUP_DIR` tanımlı değilse `backend/backups/` kullanılır (Git tarafından yok sayılır). Script yalnızca son 5 yedeği tutar; daha eski dosyaları siler.
 
 ## Sağlık ve Zaman Uçları
 
@@ -28,4 +28,4 @@ Yedekler `backend/backups/backup_<tarih>.json` olarak kaydedilir. Script yalnız
 ## Sorun Giderme
 
 - MongoDB bağlantı hatası: MongoDB servisinin çalıştığını veya `mongod` erişilebilir olduğunu kontrol edin.
-- Yedekleme hatası: `backend/.env` içindeki `MONGO_URI` değerini ve `backend/backups/` klasörünün yazılabilir olduğunu kontrol edin.
+- Yedekleme hatası: `backend/.env` içindeki `MONGO_URI` ve `BACKUP_DIR` değerlerini, yedek klasörünün yazılabilir olduğunu kontrol edin.

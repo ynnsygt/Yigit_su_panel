@@ -37,6 +37,10 @@ TZ=Europe/Istanbul
 # CORS_ORIGIN=http://localhost:5173,http://localhost:4173
 # Opsiyonel API anahtarı. Tanımlanırsa /api istekleri (health hariç) anahtar ister.
 # API_KEY=uzun-rastgele-bir-anahtar
+# Yedek klasörü. Boş bırakılırsa backend/backups kullanılır.
+# BACKUP_DIR=C:/Users/kullanici/Desktop/Yigit_su_panel_yedek
+# Uygulama açılırken otomatik yedek alınsın mı? (varsayılan: true)
+# BACKUP_ON_START=true
 ```
 
 `frontend/.env`:
@@ -75,7 +79,10 @@ npm --prefix backend test
 npm --prefix frontend test
 npm --prefix frontend run lint
 npm --prefix frontend run build
+npm run e2e
 ```
+
+`npm run e2e`, sistemdeki Chrome'u kullanarak izole `su_takip_db_e2e` veritabanı ile backend (5001) ve Vite (5174) sunucularını başlatır. Farklı Chrome yolu için `CHROME_PATH` ortam değişkenini kullanabilirsiniz.
 
 ## Proje Yapısı
 
@@ -94,15 +101,18 @@ frontend/
   src/hooks/             # useServerClock, useToast, useConfirmation vb.
   src/utils/             # Formatter, Excel ve rapor helper'ları
   tests/                 # Frontend yardımcı testleri
+e2e/
+  run.js                 # Playwright tabanlı uçtan uca testler
 start-dev.js             # MongoDB kontrolü ve geliştirme başlatıcı
 ecosystem.config.js      # PM2 tek instance (fork) yapılandırması
 ```
 
 ## Veritabanı ve Yedekleme
 
-- Sunucu her gün 02:00'de `backend/backup-database.js` script'ini çalıştırır.
+- Sunucu açılırken ve her gün 02:00'de `backend/backup-database.js` script'ini çalıştırır.
 - Manuel yedek: `npm --prefix backend run db:backup`
-- Yedekler `backend/backups/` altına JSON olarak yazılır ve son 5 yedek saklanır.
+- Yedekler `BACKUP_DIR` klasörüne (tanımlı değilse `backend/backups/`) JSON olarak yazılır ve son 5 yedek saklanır.
+- Açılış yedeğini kapatmak için `BACKUP_ON_START=false` kullanılabilir.
 - Sağlık kontrolü: `GET http://localhost:5000/api/health`
 
 Ayrıntılar için `backend/DATABASE_MANAGEMENT.md` dosyasına bakın.
