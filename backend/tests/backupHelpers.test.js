@@ -1,9 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
     createBackupDocument,
     verifyBackupDocument,
-    restoreBackupData
+    restoreBackupData,
+    hasBackupForLocalDate
 } = require('../utils/backupHelpers');
 
 test('backup document includes checksum and verifies counts', () => {
@@ -53,6 +57,37 @@ test('legacy backups without checksum are accepted with a warning', () => {
     const result = verifyBackupDocument(legacy);
     assert.equal(result.valid, true);
     assert.equal(result.warnings.length, 1);
+});
+
+test('hasBackupForLocalDate detects same-day backups and skips missing or other-day backups', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-day-test-'));
+    try {
+        const today = new Date(2026, 11, 29, 12, 0, 0);
+        const yesterday = new Date(2026, 11, 28, 12, 0, 0);
+
+        assert.equal(hasBackupForLocalDate(dir, today), false);
+        assert.equal(hasBackupForLocalDate(path.join(dir, 'missing'), today), false);
+
+        const otherDay = createBackupDocument({
+            timestamp: yesterday.toISOString(),
+            mongoUri: 'mongodb://localhost:test',
+            collections: { products: [] }
+        });
+        fs.writeFileSync(path.join(dir, 'backup_other.json'), JSON.stringify(otherDay));
+        assert.equal(hasBackupForLocalDate(dir, today), false);
+
+        const sameDay = createBackupDocument({
+            timestamp: today.toISOString(),
+            mongoUri: 'mongodb://localhost:test',
+            collections: { products: [] }
+        });
+        fs.writeFileSync(path.join(dir, 'backup_today.json'), JSON.stringify(sameDay));
+        assert.equal(hasBackupForLocalDate(dir, today), true);
+        assert.equal(hasBackupForLocalDate(dir, yesterday), true);
+        assert.equal(hasBackupForLocalDate(dir, new Date(2026, 11, 27, 12, 0, 0)), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('restore backs up via replace upsert and supports dry-run', async () => {

@@ -12,7 +12,18 @@ const BACKEND_URL = 'http://localhost:5001';
 const FRONTEND_URL = 'http://127.0.0.1:5174';
 const E2E_API_KEY = 'e2e-test-api-key';
 const E2E_MONGO_URI = 'mongodb://localhost:27017/su_takip_db_e2e';
-const CHROME_PATH = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/opt/google/chrome/chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+].filter(Boolean);
+const CHROME_PATH = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
 const TEMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'yigit-su-panel-e2e-'));
 const E2E_BACKUP_DIR = path.join(TEMP_DIR, 'backups');
 
@@ -325,8 +336,8 @@ const main = async () => {
   let exitCode = 0;
 
   try {
-    if (!fs.existsSync(CHROME_PATH)) {
-      throw new Error(`Chrome bulunamadı: ${CHROME_PATH}`);
+    if (!CHROME_PATH) {
+      throw new Error(`Chrome bulunamadı. Kontrol edilen yollar: ${CHROME_CANDIDATES.join(', ')}`);
     }
     fs.mkdirSync(E2E_BACKUP_DIR, { recursive: true });
     resetDatabase();
@@ -366,7 +377,8 @@ const main = async () => {
 
     browser = await chromium.launch({
       executablePath: CHROME_PATH,
-      headless: true
+      headless: true,
+      args: process.platform === 'linux' ? ['--no-sandbox'] : []
     });
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await context.newPage();

@@ -101,7 +101,7 @@ const createMongoStore = ({ model, pollIntervalMs = 50 }) => ({
                     },
                     $unset: { statusCode: 1, body: 1 }
                 },
-                { new: true }
+                { returnDocument: 'after' }
             );
             if (reclaimed) return { state: 'claimed' };
             existing = await model.findOne({ key }).lean();

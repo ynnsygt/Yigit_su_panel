@@ -10,7 +10,7 @@ Kullanılan koleksiyonlar: `products`, `customers`, `orders`, `payments`, `expen
 
 ### Otomatik yedekleme
 
-`backend/server.js`, sunucu açılırken ve her gün saat 02:00'de `backup-database.js` script'ini başlatır. Açılış yedeği `BACKUP_ON_START=false` ile kapatılabilir.
+`backend/server.js`, sunucu açılırken (o gün için yedek yoksa) ve her gün saat 02:00'de `backup-database.js` script'ini başlatır. Açılış yedeği `BACKUP_ON_START=false` ile kapatılabilir. Aynı gün içinde yalnızca bir otomatik yedek oluşturulur; o gün yedek zaten alınmışsa hem açılış hem 02:00 yedeği atlanır.
 
 ### Manuel yedekleme
 

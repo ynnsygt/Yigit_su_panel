@@ -82,7 +82,7 @@ npm --prefix frontend run build
 npm run e2e
 ```
 
-`npm run e2e`, sistemdeki Chrome'u kullanarak izole `su_takip_db_e2e` veritabanı ile backend (5001) ve Vite (5174) sunucularını başlatır. Farklı Chrome yolu için `CHROME_PATH` ortam değişkenini kullanabilirsiniz.
+`npm run e2e`, sistemdeki Chrome'u kullanarak izole `su_takip_db_e2e` veritabanı ile backend (5001) ve Vite (5174) sunucularını başlatır. Farklı Chrome yolu için `CHROME_PATH` ortam değişkenini kullanabilirsiniz. GitHub Actions CI akışı (`.github/workflows/ci.yml`) push ve pull request'lerde testleri, lint/build/audit kontrollerini ve E2E testlerini otomatik çalıştırır.
 
 ## Proje Yapısı
 
@@ -109,7 +109,7 @@ ecosystem.config.js      # PM2 tek instance (fork) yapılandırması
 
 ## Veritabanı ve Yedekleme
 
-- Sunucu açılırken ve her gün 02:00'de `backend/backup-database.js` script'ini çalıştırır.
+- Sunucu açılırken ve her gün 02:00'de `backend/backup-database.js` script'ini çalıştırır; aynı gün için yedek zaten alınmışsa tekrar yedek almaz.
 - Manuel yedek: `npm --prefix backend run db:backup`
 - Yedekler `BACKUP_DIR` klasörüne (tanımlı değilse `backend/backups/`) JSON olarak yazılır ve son 5 yedek saklanır.
 - Açılış yedeğini kapatmak için `BACKUP_ON_START=false` kullanılabilir.

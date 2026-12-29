@@ -160,8 +160,8 @@ module.exports = ({ Payment, Order, Customer }) => {
                 if (Object.keys(update).length === 0) return payment;
 
                 const updateOptions = txSession
-                    ? { new: true, runValidators: true, session: txSession }
-                    : { new: true, runValidators: true };
+                    ? { returnDocument: 'after', runValidators: true, session: txSession }
+                    : { returnDocument: 'after', runValidators: true };
                 return Payment.findByIdAndUpdate(id, update, updateOptions);
             }));
 

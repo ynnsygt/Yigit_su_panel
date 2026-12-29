@@ -67,7 +67,7 @@ module.exports = ({ Customer, Order, Payment }) => {
             if (req.body.address !== undefined) update.address = optionalString(req.body.address, 'Adres');
             if (req.body.note !== undefined) update.note = optionalString(req.body.note, 'Not');
 
-            const updatedCustomer = await Customer.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+            const updatedCustomer = await Customer.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
             if (!updatedCustomer) return res.status(404).json({ error: 'Müşteri bulunamadı' });
             res.json(updatedCustomer);
         } catch (err) {

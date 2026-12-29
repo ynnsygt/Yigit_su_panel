@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { getLocalDateString } = require('./dateHelpers');
 
 const BACKUP_VERSION = 2;
 const CHUNK_SIZE = 500;
@@ -9,6 +10,33 @@ const DEFAULT_BACKUP_DIR = path.join(__dirname, '..', 'backups');
 const getBackupDir = (override) => path.resolve(
     override || process.env.BACKUP_DIR || DEFAULT_BACKUP_DIR
 );
+
+const hasBackupForLocalDate = (backupDir = getBackupDir(), date = new Date()) => {
+    const targetDate = getLocalDateString(date);
+    let entries;
+    try {
+        entries = fs.readdirSync(backupDir);
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+
+    return entries
+        .filter((name) => name.startsWith('backup_') && name.endsWith('.json'))
+        .some((name) => {
+            const filePath = path.join(backupDir, name);
+            try {
+                const payload = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+                const timestamp = payload?.timestamp ? new Date(payload.timestamp) : null;
+                if (timestamp && !Number.isNaN(timestamp.getTime())) {
+                    return getLocalDateString(timestamp) === targetDate;
+                }
+                return getLocalDateString(fs.statSync(filePath).mtime) === targetDate;
+            } catch {
+                return false;
+            }
+        });
+};
 
 const computeCollectionsChecksum = (collections) => crypto
     .createHash('sha256')
@@ -137,6 +165,7 @@ module.exports = {
     BACKUP_VERSION,
     DEFAULT_BACKUP_DIR,
     getBackupDir,
+    hasBackupForLocalDate,
     computeCollectionsChecksum,
     createBackupDocument,
     verifyBackupDocument,

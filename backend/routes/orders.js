@@ -71,7 +71,7 @@ const decrementStock = async (Product, productId, quantity, txSession) => {
         return Product.findOneAndUpdate(
             { _id: productId, stock: { $gte: quantity } },
             { $inc: { stock: -quantity } },
-            { ...findOptions, new: true }
+            { ...findOptions, returnDocument: 'after' }
         );
     }
     const product = await Product.findById(productId, null, findOptions);
@@ -293,7 +293,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
 
             const applyUpdate = async (txSession) => {
                 const findOptions = txSession ? { session: txSession } : {};
-                const updateOptions = txSession ? { new: true, session: txSession } : { new: true };
+                const updateOptions = txSession ? { returnDocument: 'after', session: txSession } : { returnDocument: 'after' };
 
                 const existingOrder = await Order.findById(id, null, findOptions);
                 if (!existingOrder) {
@@ -396,8 +396,8 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
             const updatedOrder = await withKeyedMutex(lockKey, () => withOptionalTransaction(Order, async (txSession) => {
                 const findOptions = txSession ? { session: txSession } : {};
                 const updateOptions = txSession
-                    ? { new: true, runValidators: true, session: txSession }
-                    : { new: true, runValidators: true };
+                    ? { returnDocument: 'after', runValidators: true, session: txSession }
+                    : { returnDocument: 'after', runValidators: true };
                 const existing = await Order.findById(id, null, findOptions);
                 if (!existing) throw createHttpError(404, 'Sipariş bulunamadı');
 

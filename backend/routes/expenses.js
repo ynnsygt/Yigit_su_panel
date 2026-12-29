@@ -59,7 +59,7 @@ module.exports = ({ Expense }) => {
             if (req.body.amount !== undefined) update.amount = requirePositiveNumber(req.body.amount, 'Gider tutarı');
             if (req.body.category !== undefined) update.category = optionalString(req.body.category, 'Kategori');
 
-            const updatedExpense = await Expense.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+            const updatedExpense = await Expense.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
             if (!updatedExpense) return res.status(404).json({ error: 'Gider kaydı bulunamadı' });
             res.json(updatedExpense);
         } catch (err) {

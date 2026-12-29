@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
+const { getBackupDir, hasBackupForLocalDate } = require('./utils/backupHelpers');
 const { idempotency, createMongoStore } = require('./middleware/idempotency');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandlers');
 const { requestContext } = require('./middleware/requestContext');
@@ -178,10 +179,18 @@ const runBackup = (label = 'Otomatik yedekleme') => {
     return child;
 };
 
+const runAutomaticBackup = (label) => {
+    if (hasBackupForLocalDate(getBackupDir())) {
+        console.log(`ℹ️ Bugün için yedek zaten alınmış, ${label} atlanıyor.`);
+        return null;
+    }
+    return runBackup(label);
+};
+
 const scheduleDailyBackup = (hour = 2, minute = 0) => {
     const msUntilRun = getMsUntilTime(hour, minute, 0);
     backupTimer = setTimeout(() => {
-        runBackup();
+        runAutomaticBackup('Otomatik yedekleme');
         scheduleDailyBackup(hour, minute);
     }, msUntilRun);
     return backupTimer;
@@ -232,7 +241,7 @@ const startServer = async () => {
     const isBackupWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
     if (isBackupWorker) {
         if (String(process.env.BACKUP_ON_START || 'true').toLowerCase() !== 'false') {
-            runBackup('Açılış yedeği');
+            runAutomaticBackup('Açılış yedeği');
         }
         scheduleDailyBackup();
     }

@@ -62,7 +62,7 @@ module.exports = ({ Product, Expense, Order }) => {
             if (req.body.salePrice !== undefined) update.salePrice = requirePositiveNumber(req.body.salePrice, 'Satış fiyatı');
             if (req.body.stock !== undefined) update.stock = requireNonNegativeInteger(req.body.stock, 'Stok');
 
-            const updatedProduct = await Product.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+            const updatedProduct = await Product.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
             if (!updatedProduct) return res.status(404).json({ error: 'Ürün bulunamadı' });
             res.json(updatedProduct);
         } catch (err) {
@@ -112,7 +112,7 @@ module.exports = ({ Product, Expense, Order }) => {
                     updatedProduct = await Product.findOneAndUpdate(
                         { _id: productId, stock: { $gte: quantity } },
                         { $inc: { stock: -quantity } },
-                        { ...findOptions, new: true }
+                        { ...findOptions, returnDocument: 'after' }
                     );
                     if (!updatedProduct) {
                         const existingProduct = await Product.findById(productId, null, findOptions);
