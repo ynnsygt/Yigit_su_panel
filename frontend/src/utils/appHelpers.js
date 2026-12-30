@@ -12,6 +12,14 @@ export const validateAmount = (value, min = 0) => {
   return !isNaN(num) && num > min;
 };
 
+export const roundMoney = (value) => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Math.round((Math.abs(num) + Number.EPSILON) * 100) / 100;
+  const result = num < 0 ? -rounded : rounded;
+  return Object.is(result, -0) ? 0 : result;
+};
+
 export const getLocalDateString = (date = new Date()) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');

@@ -1,4 +1,5 @@
 const { normalizePaymentMethod, PAYMENT_METHODS } = require('./paymentMethods');
+const { roundMoney } = require('./money');
 const {
     isDeliveredOrder,
     isDebtOrder,
@@ -130,24 +131,27 @@ const calculateFinanceStats = ({
     const debtSourcePayments = debtPayments !== undefined ? debtPayments : payments;
     const debtsByCustomer = calculateCustomerDebts(debtSourceOrders, debtSourcePayments);
     const totalOutstandingDebt = Object.values(debtsByCustomer).reduce((sum, entry) => sum + entry.remaining, 0);
+    const roundedPaymentMethodTotals = Object.fromEntries(
+        Object.entries(paymentMethodTotals).map(([method, amount]) => [method, roundMoney(amount)])
+    );
 
     return {
-        totalSales,
-        grossSales,
-        directSales,
-        debtSales,
-        paymentMethodTotals,
-        collections,
-        cashInflow,
-        totalExpense,
-        totalOutstandingDebt,
+        totalSales: roundMoney(totalSales),
+        grossSales: roundMoney(grossSales),
+        directSales: roundMoney(directSales),
+        debtSales: roundMoney(debtSales),
+        paymentMethodTotals: roundedPaymentMethodTotals,
+        collections: roundMoney(collections),
+        cashInflow: roundMoney(cashInflow),
+        totalExpense: roundMoney(totalExpense),
+        totalOutstandingDebt: roundMoney(totalOutstandingDebt),
         debtsByCustomer,
-        netProfit,
-        grossProfit,
-        manualDebtCollections,
-        currentCash,
-        totalCost,
-        unitCost,
+        netProfit: roundMoney(netProfit),
+        grossProfit: roundMoney(grossProfit),
+        manualDebtCollections: roundMoney(manualDebtCollections),
+        currentCash: roundMoney(currentCash),
+        totalCost: roundMoney(totalCost),
+        unitCost: roundMoney(unitCost),
         totalQuantity
     };
 };

@@ -4,7 +4,7 @@ import { Plus, Trash2, FileDown, AlertOctagon } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useLatestRequest } from '../hooks/useLatestRequest';
-import { validateRequired, validateAmount } from '../utils/appHelpers';
+import { validateRequired, validateAmount, roundMoney } from '../utils/appHelpers';
 import { formatCurrencyForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
@@ -78,8 +78,8 @@ const Products = () => {
     e.preventDefault();
     if (isSubmitting) return;
     const name = newProduct.name.trim();
-    const salePrice = parseFloat(newProduct.salePrice);
-    const unitPrice = parseFloat(newProduct.unitPrice || 0);
+    const salePrice = roundMoney(parseFloat(newProduct.salePrice));
+    const unitPrice = roundMoney(parseFloat(newProduct.unitPrice || 0));
     
     if (!validateRequired(newProduct, ['name', 'salePrice'])) { 
       showToast("Lütfen zorunlu alanları doldurunuz", 'error'); 
@@ -115,16 +115,21 @@ const Products = () => {
   
   const submitWasteReport = async () => {
     if (isSubmitting) return;
-    if (!validateAmount(wasteData.quantity, 0)) { 
-      showToast("Geçerli bir adet giriniz", "error"); 
-      return; 
+    const quantity = Number(wasteData.quantity);
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      showToast("Zayi adedi pozitif bir tam sayı olmalıdır", "error");
+      return;
+    }
+    if (wasteModal.product && quantity > Number(wasteModal.product.stock || 0)) {
+      showToast(`Stok yetersiz. Mevcut stok: ${wasteModal.product.stock}`, "error");
+      return;
     }
     setIsSubmitting(true);
     try { 
       await axios.post(`${API_URL}/api/products/waste`, { 
-        productId: wasteModal.product._id, 
-        quantity: parseInt(wasteData.quantity), 
-        reason: wasteData.reason 
+        productId: wasteModal.product._id,
+        quantity,
+        reason: wasteData.reason
       }); 
       setWasteModal({ show: false, product: null }); 
       fetchProducts(); 

@@ -13,7 +13,7 @@ import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString } from '../utils/appHelpers';
+import { getLocalDateString, roundMoney } from '../utils/appHelpers';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
@@ -230,6 +230,13 @@ const Orders = () => {
     searchCustomers();
   }, [debouncedCustomerSearch, nextCustomerSearchRequest]);
 
+  const handleCustomerSearchChange = (value) => {
+    setCustomerSearch(value);
+    setShowCustomerResults(true);
+    setHighlightedIndex(-1);
+    setSelectedCustomer('');
+  };
+
   const handleSearchKeyDown = (e) => {
     if (!showCustomerResults) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHighlightedIndex(prev => prev < filteredCustomerSearch.length - 1 ? prev + 1 : prev); }
@@ -243,17 +250,33 @@ const Orders = () => {
   };
 
   const addToCart = () => {
-    if (!selectedProduct || !quantity || quantity <= 0) { showToastMessage("Lütfen ürün ve geçerli bir adet giriniz.", "error"); return; }
     const productDetails = products.find(p => p._id === selectedProduct);
-    const finalPrice = customPrice ? parseFloat(customPrice) : productDetails.salePrice;
-    const newItem = { productName: productDetails.name, productId: productDetails._id, quantity: parseInt(quantity), price: finalPrice, total: finalPrice * parseInt(quantity) };
+    const parsedQuantity = Number(quantity);
+    const hasCustomPrice = String(customPrice).trim() !== '';
+    const finalPrice = hasCustomPrice ? Number(customPrice) : Number(productDetails?.salePrice);
+    if (!productDetails || !quantity || !Number.isInteger(parsedQuantity) || parsedQuantity <= 0) {
+      showToastMessage("Lütfen ürün ve geçerli bir adet giriniz.", "error");
+      return;
+    }
+    if (!Number.isFinite(finalPrice) || finalPrice < 0) {
+      showToastMessage("Lütfen geçerli bir birim fiyat giriniz.", "error");
+      return;
+    }
+    const roundedPrice = roundMoney(finalPrice);
+    const newItem = {
+      productName: productDetails.name,
+      productId: productDetails._id,
+      quantity: parsedQuantity,
+      price: roundedPrice,
+      total: roundMoney(roundedPrice * parsedQuantity)
+    };
     setCart([...cart, newItem]); setSelectedProduct(''); setQuantity(''); setCustomPrice('');
   };
 
   const removeFromCart = (index) => { const newCart = [...cart]; newCart.splice(index, 1); setCart(newCart); };
-  const calculateTotal = () => cart.reduce((acc, item) => acc + item.total, 0);
+  const calculateTotal = () => roundMoney(cart.reduce((acc, item) => acc + (Number(item.total) || 0), 0));
 
-  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setEditingOrderId(null); setEditingIsDelivered(false); setEditingPaymentMethod('-'); setHighlightedIndex(-1); };
+  const handleCloseModal = () => { setShowModal(false); setCart([]); setSelectedCustomer(''); setOrderDate(''); setCustomerSearch(''); setShowCustomerResults(false); setSelectedProduct(''); setQuantity(''); setCustomPrice(''); setEditingOrderId(null); setEditingIsDelivered(false); setEditingPaymentMethod('-'); setHighlightedIndex(-1); };
 
   const handleSaveOrder = async () => {
     if (isSubmitting) return;
@@ -286,7 +309,7 @@ const Orders = () => {
   const handleEditOrder = (order) => {
       setSelectedCustomer(order.customerId); setCustomerSearch(order.customerName);
       setOrderDate(order.date ? getLocalDateString(new Date(order.date)) : '');
-      const loadedCart = order.items.map(item => ({ ...item, total: item.price * item.quantity }));
+      const loadedCart = (order.items || []).map(item => ({ ...item, total: roundMoney((Number(item.price) || 0) * (Number(item.quantity) || 0)) }));
       setCart(loadedCart);       setEditingOrderId(order._id);
       setEditingIsDelivered(order.status === 'Teslim Edildi');
       setEditingPaymentMethod(order.paymentMethod || '-');
@@ -391,8 +414,8 @@ const Orders = () => {
                     {activeOrders.length === 0 ? <tr><td colSpan="5" className="p-6 text-center text-gray-500 print:text-black">Bekleyen sipariş yok.</td></tr> : activeOrders.map((order) => (
                         <tr key={order._id} className="hover:bg-gray-750 print:hover:bg-transparent">
                             <td className="p-4 font-bold print:text-black print:p-2">{order.customerName}</td>
-                            <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{order.items.map((item, i) => <div key={i}>{item.quantity}x {item.productName} ({item.price} ₺)</div>)}</td>
-                            <td className="p-4 text-blue-400 font-bold print:text-black print:p-2">{order.totalAmount} ₺</td>
+                            <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{(order.items || []).map((item, i) => <div key={i}>{item.quantity}x {item.productName} ({formatCurrencyForExcel(item.price)})</div>)}</td>
+                            <td className="p-4 text-blue-400 font-bold print:text-black print:p-2">{formatCurrencyForExcel(order.totalAmount)}</td>
                             <td className="p-4 text-center print:text-black print:p-2"><span className="text-gray-300 font-mono text-base font-bold tracking-widest print:text-black">{new Date(order.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span></td>
                             <td className="p-4 text-right flex justify-end gap-2 no-print">
                                 <button onClick={() => openPaymentModal(order._id)} className="bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded text-sm flex items-center gap-1"><Truck size={16}/> Teslim Et</button>
@@ -421,9 +444,9 @@ const Orders = () => {
                     {completedOrders.length === 0 ? <tr><td colSpan="6" className="p-6 text-center text-gray-500 print:text-black">Bu aralıkta geçmiş sipariş yok.</td></tr> : completedOrders.map((order) => (
                       <tr key={order._id} className="hover:bg-gray-750 print:hover:bg-transparent">
                         <td className="p-4 font-bold print:text-black print:p-2">{order.customerName}</td>
-                        <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{order.items.length > 0 ? order.items.map((item, i) => <div key={i}>{item.quantity}x {item.productName}</div>) : <span className="italic text-gray-500">{order.note || 'Manuel Borç'}</span>}</td>
+                        <td className="p-4 text-sm text-gray-300 print:text-black print:p-2">{(order.items || []).length > 0 ? (order.items || []).map((item, i) => <div key={i}>{item.quantity}x {item.productName}</div>) : <span className="italic text-gray-500">{order.note || 'Manuel Borç'}</span>}</td>
                             <td className={`p-4 font-bold ${getPaymentColor(order.paymentMethod)} print:text-black print:p-2`}>
-                              {order.totalAmount} ₺
+                              {formatCurrencyForExcel(order.totalAmount)}
                             </td>
                         <td className={`p-4 ${getPaymentColor(order.paymentMethod)} print:text-black print:p-2`}>{order.paymentMethod}</td>
                         <td className="p-4 text-gray-500 text-sm print:text-black print:p-2">{new Date(order.date).toLocaleDateString()} {new Date(order.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</td>
@@ -455,7 +478,7 @@ const Orders = () => {
                         <label className="text-sm text-gray-400 mb-1 block">Müşteri Ara</label>
                         <div className="relative">
                             <Search className="absolute left-3 top-2.5 text-gray-500" size={18}/>
-                            <input type="text" placeholder="Müşteri adı yazın..." className="w-full bg-gray-700 border border-gray-600 text-white p-2 pl-10 rounded focus:border-blue-500 outline-none text-sm" value={customerSearch} onChange={(e) => { setCustomerSearch(e.target.value); setShowCustomerResults(true); setHighlightedIndex(-1); }} onFocus={() => setShowCustomerResults(true)} onKeyDown={handleSearchKeyDown} />
+                            <input type="text" placeholder="Müşteri adı yazın..." className="w-full bg-gray-700 border border-gray-600 text-white p-2 pl-10 rounded focus:border-blue-500 outline-none text-sm" value={customerSearch} onChange={(e) => handleCustomerSearchChange(e.target.value)} onFocus={() => setShowCustomerResults(true)} onKeyDown={handleSearchKeyDown} />
                         </div>
                         {showCustomerResults && customerSearch && (
                             <div className="absolute top-full left-0 w-full bg-gray-700 border border-gray-600 rounded-b max-h-40 overflow-y-auto z-50 shadow-xl">
@@ -493,8 +516,8 @@ const Orders = () => {
                 </div>
                 <div className="w-1/2 p-8 bg-gray-800 flex flex-col relative">
                     <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2"><ShoppingCart /> Sepetim</h2>
-                    <div className="flex-1 overflow-y-auto space-y-3 mb-20">{cart.length === 0 ? (<div className="text-gray-500 text-center mt-20">Sepetiniz boş.</div>) : (cart.map((item, idx) => (<div key={idx} className="bg-gray-700 p-4 rounded flex justify-between items-center animate-fade-in-down"><div><div className="font-bold text-white">{item.productName}</div><div className="text-sm text-gray-400">{item.quantity} Adet x {item.price} ₺</div></div><div className="flex items-center gap-4"><span className="font-bold text-blue-300">{item.total} ₺</span><button onClick={() => removeFromCart(idx)} className="text-red-400 hover:text-red-200"><Trash2 size={18}/></button></div></div>)))}</div>
-                    <div className="absolute bottom-0 left-0 w-full p-8 border-t border-gray-700 bg-gray-800"><div className="flex justify-between items-center mb-4 text-xl"><span className="text-gray-400">Genel Toplam:</span><span className="font-bold text-green-400">{calculateTotal()} ₺</span></div><button onClick={handleSaveOrder} disabled={isSubmitting} className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-transform active:scale-95">{isSubmitting ? 'Kaydediliyor...' : (editingOrderId ? 'GÜNCELLE' : '✅ SEPETİ ONAYLA')}</button></div>
+                    <div className="flex-1 overflow-y-auto space-y-3 mb-20">{cart.length === 0 ? (<div className="text-gray-500 text-center mt-20">Sepetiniz boş.</div>) : (cart.map((item, idx) => (<div key={idx} className="bg-gray-700 p-4 rounded flex justify-between items-center animate-fade-in-down"><div><div className="font-bold text-white">{item.productName}</div><div className="text-sm text-gray-400">{item.quantity} Adet x {formatCurrencyForExcel(item.price)}</div></div><div className="flex items-center gap-4"><span className="font-bold text-blue-300">{formatCurrencyForExcel(item.total)}</span><button onClick={() => removeFromCart(idx)} className="text-red-400 hover:text-red-200"><Trash2 size={18}/></button></div></div>)))}</div>
+                    <div className="absolute bottom-0 left-0 w-full p-8 border-t border-gray-700 bg-gray-800"><div className="flex justify-between items-center mb-4 text-xl"><span className="text-gray-400">Genel Toplam:</span><span className="font-bold text-green-400">{formatCurrencyForExcel(calculateTotal())}</span></div><button onClick={handleSaveOrder} disabled={isSubmitting} className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-lg font-bold text-xl shadow-lg transition-transform active:scale-95">{isSubmitting ? 'Kaydediliyor...' : (editingOrderId ? 'GÜNCELLE' : '✅ SEPETİ ONAYLA')}</button></div>
                 </div>
             </div>
         </div>

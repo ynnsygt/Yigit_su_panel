@@ -149,6 +149,28 @@ test('POST /api/orders does not change stock and uses the server date', async ()
   });
 });
 
+test('POST /api/orders rounds decimal line and order totals', async () => {
+  const harness = createHarness({ stock: 5 });
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: 'Ali',
+        customerId,
+        items: [{ productId, quantity: 3, price: 0.1 }],
+        totalAmount: 999
+      })
+    });
+    const body = await res.json();
+
+    assert.equal(res.status, 200);
+    assert.equal(body.items[0].total, 0.3);
+    assert.equal(body.totalAmount, 0.3);
+    assert.equal(harness.savedOrders[0].totalAmount, 0.3);
+  });
+});
+
 test('PUT /api/orders/:id/status decrements stock when delivered with payment method', async () => {
   const subdocumentItem = (item) => {
     const doc = { toObject: () => ({ ...item }) };

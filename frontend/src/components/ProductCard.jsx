@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Edit, Trash2, Save, X, AlertOctagon, TrendingUp } from 'lucide-react';
+import { roundMoney } from '../utils/appHelpers';
 
 const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste }) => {
   const [addAmount, setAddAmount] = useState('');
@@ -10,14 +11,20 @@ const ProductCard = ({ product, onUpdateProduct, onDeleteProduct, onReportWaste 
 
   const handleStockUpdate = async (e) => {
     e.preventDefault();
-    const quantityToAdd = parseInt(addAmount, 10);
-    if (!addAmount || !Number.isFinite(quantityToAdd) || quantityToAdd <= 0) return;
-    const newStock = product.stock + quantityToAdd;
-    const success = await onUpdateProduct(product._id, { ...product, stock: newStock }, "Stok ekleme başarılı");
+    const quantityToAdd = Number(addAmount);
+    if (!addAmount || !Number.isInteger(quantityToAdd) || quantityToAdd <= 0) return;
+    const newStock = (Number(product.stock) || 0) + quantityToAdd;
+    const success = await onUpdateProduct(product._id, { stock: newStock }, "Stok ekleme başarılı");
     if (success) setAddAmount('');
   };
   const handleEditSave = async () => {
-    const success = await onUpdateProduct(product._id, { ...product, ...editData }, "Ürün güncelleme başarılı");
+    const payload = {
+      name: editData.name,
+      unitPrice: roundMoney(Number(editData.unitPrice)),
+      salePrice: roundMoney(Number(editData.salePrice)),
+      stock: Number(editData.stock)
+    };
+    const success = await onUpdateProduct(product._id, payload, "Ürün güncelleme başarılı");
     if (success) setIsEditing(false);
   };
   const handleEditCancel = () => {

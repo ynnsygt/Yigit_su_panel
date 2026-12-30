@@ -6,6 +6,7 @@ const { normalizePaymentMethod } = require('../utils/paymentMethods');
 const { filterDebtOrders } = require('../utils/debtHelpers');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 
 module.exports = ({ Order, Payment, Expense, Product }) => {
     const router = express.Router();
@@ -101,10 +102,10 @@ module.exports = ({ Order, Payment, Expense, Product }) => {
             let filteredTotal = 0;
             if (category && category !== 'all') {
                 transactions = transactions.filter(t => t.category === category);
-                filteredTotal = transactions.reduce((acc, t) => {
+                filteredTotal = roundMoney(transactions.reduce((acc, t) => {
                     if (t.type === 'Gider') return acc - t.amount;
                     return acc + t.amount;
-                }, 0);
+                }, 0));
             }
             transactions.sort((a, b) => new Date(b.date) - new Date(a.date));
 

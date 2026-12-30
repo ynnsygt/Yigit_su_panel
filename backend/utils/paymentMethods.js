@@ -1,4 +1,5 @@
 const { createHttpError } = require('./validation');
+const { roundMoney } = require('./money');
 
 const PAYMENT_METHODS = ['Nakit', 'K.Kartı', 'IBAN', 'Borç'];
 const COLLECTION_PAYMENT_METHODS = ['Nakit', 'K.Kartı', 'IBAN'];
@@ -58,7 +59,9 @@ const calculatePaymentTotals = ({
         totals[method] += Number(payment?.amount) || 0;
     });
 
-    return totals;
+    return Object.fromEntries(
+        Object.entries(totals).map(([method, amount]) => [method, roundMoney(amount)])
+    );
 };
 
 module.exports = {

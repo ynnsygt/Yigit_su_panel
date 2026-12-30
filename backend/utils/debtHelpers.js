@@ -1,4 +1,5 @@
 const { normalizePaymentMethod } = require('./paymentMethods');
+const { roundMoney } = require('./money');
 
 const toNumber = (value) => {
     const num = Number(value);
@@ -37,7 +38,9 @@ const calculateCustomerDebts = (orders = [], payments = []) => {
     });
 
     Object.values(debts).forEach((entry) => {
-        entry.remaining = Math.max(0, entry.debt - entry.paid);
+        entry.debt = roundMoney(entry.debt);
+        entry.paid = roundMoney(entry.paid);
+        entry.remaining = roundMoney(Math.max(0, entry.debt - entry.paid));
     });
 
     return debts;

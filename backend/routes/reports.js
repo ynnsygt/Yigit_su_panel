@@ -10,6 +10,7 @@ const {
 } = require('../utils/reportHelpers');
 const { getPagination } = require('../utils/pagination');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 
 module.exports = ({ Order, Product, Payment, Expense }) => {
     const router = express.Router();
@@ -23,7 +24,7 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
             categories[e.category] += e.amount;
         });
         return Object.entries(categories)
-            .map(([category, total]) => ({ category, total }))
+            .map(([category, total]) => ({ category, total: roundMoney(total) }))
             .sort((a, b) => b.total - a.total)
             .slice(0, 5);
     };
@@ -198,11 +199,18 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
                 productCosts[sale.productName].revenue += sale.totalRevenue;
             });
 
-            const costByProduct = Object.values(productCosts).map(p => ({
-                ...p,
-                profit: p.revenue - p.cost,
-                margin: p.revenue > 0 ? parseFloat(((p.revenue - p.cost) / p.revenue * 100).toFixed(2)) : 0
-            })).sort((a, b) => b.cost - a.cost);
+            const costByProduct = Object.values(productCosts).map(p => {
+                const cost = roundMoney(p.cost);
+                const revenue = roundMoney(p.revenue);
+                const profit = roundMoney(revenue - cost);
+                return {
+                    ...p,
+                    cost,
+                    revenue,
+                    profit,
+                    margin: revenue > 0 ? parseFloat(((profit / revenue) * 100).toFixed(2)) : 0
+                };
+            }).sort((a, b) => b.cost - a.cost);
 
             const expensesByCategory = {};
             expenses.forEach(e => {
@@ -212,7 +220,9 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
                 expensesByCategory[e.category].total += e.amount;
                 expensesByCategory[e.category].count += 1;
             });
-            const expenseBreakdown = Object.values(expensesByCategory).sort((a, b) => b.total - a.total);
+            const expenseBreakdown = Object.values(expensesByCategory)
+                .map((entry) => ({ ...entry, total: roundMoney(entry.total) }))
+                .sort((a, b) => b.total - a.total);
 
             const totalIncome = stats.totalSales;
             const totalCost = stats.totalCost;

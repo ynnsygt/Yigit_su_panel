@@ -6,7 +6,7 @@ import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
 import { formatCurrencyForExcel, formatDateTimeForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString } from '../utils/appHelpers';
+import { getLocalDateString, roundMoney } from '../utils/appHelpers';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useServerClock } from '../hooks/useServerClock';
 import { useToast } from '../hooks/useToast';
@@ -139,7 +139,7 @@ const Debts = () => {
     const handlePayment = async () => {
         if (isSubmitting) return;
         if (!payAmount || !selectedDebtor) { showToastMessage("Lütfen tutar giriniz.", "error"); return; }
-        const amount = parseFloat(payAmount);
+        const amount = roundMoney(parseFloat(payAmount));
         if (!Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli bir tutar giriniz.", "error"); return; }
         setIsSubmitting(true);
         try { 
@@ -255,7 +255,7 @@ const Debts = () => {
             const writtenOffAmount = response.data?.writtenOffAmount ?? debtor.totalDebt;
             
             fetchDebts(page, debouncedSearch);
-            showToastMessage(`${debtor.name} müşterisinin borcu silindi ve ${writtenOffAmount} ₺ gider olarak eklendi`, "success");
+            showToastMessage(`${debtor.name} müşterisinin borcu silindi ve ${formatCurrencyForExcel(writtenOffAmount)} gider olarak eklendi`, "success");
         } catch (err) {
             showToastMessage(getApiErrorMessage(err, "Borç silme başarısız"), "error");
         } finally {
@@ -266,16 +266,14 @@ const Debts = () => {
     const handleSaveManualDebt = async () => {
         if (isSubmitting) return;
         if(!manualDebtData.customerId || !manualDebtData.amount) { showToastMessage("Lütfen müşteri seçin ve tutar girin", "error"); return; }
-        const amount = parseFloat(manualDebtData.amount);
+        const amount = roundMoney(parseFloat(manualDebtData.amount));
         if (!Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli bir tutar girin", "error"); return; }
         setIsSubmitting(true);
         try {
             await axios.post(`${API_URL}/api/debts/manual`, {
                 customerId: manualDebtData.customerId, customerName: manualDebtData.customerName, amount, date: manualDebtData.date, description: manualDebtData.description
             });
-            setShowManualDebtModal(false); 
-            setManualDebtData({ customerId: '', customerName: '', phone: '', amount: '', date: serverDate, description: '' }); 
-            setCustomerSearch(''); 
+            closeManualDebtModal();
             fetchDebts(1, debouncedSearch); 
             setPage(1);
             showToastMessage("Geçmiş borç kaydı eklendi", "success");
@@ -286,8 +284,37 @@ const Debts = () => {
         }
     };
 
+    const getEmptyManualDebtData = () => ({
+        customerId: '',
+        customerName: '',
+        phone: '',
+        amount: '',
+        date: serverDate || getLocalDateString(),
+        description: ''
+    });
+
+    const openManualDebtModal = () => {
+        setManualDebtData(getEmptyManualDebtData());
+        setCustomerSearch('');
+        setShowCustomerResults(false);
+        setShowManualDebtModal(true);
+    };
+
+    const closeManualDebtModal = () => {
+        setShowManualDebtModal(false);
+        setManualDebtData(getEmptyManualDebtData());
+        setCustomerSearch('');
+        setShowCustomerResults(false);
+    };
+
+    const handleCustomerSearchChange = (value) => {
+        setCustomerSearch(value);
+        setShowCustomerResults(true);
+        setManualDebtData((prev) => ({ ...prev, customerId: '', customerName: '', phone: '' }));
+    };
+
     const selectCustomerForDebt = (customer) => {
-        setManualDebtData({ ...manualDebtData, customerId: customer._id, customerName: customer.name, phone: customer.phone }); 
+        setManualDebtData((prev) => ({ ...prev, customerId: customer._id, customerName: customer.name, phone: customer.phone }));
         setCustomerSearch(customer.name); 
         setShowCustomerResults(false);
     };
@@ -325,11 +352,11 @@ const Debts = () => {
             <div className="flex justify-between items-center mb-6 no-print">
                 <h1 className="text-3xl font-bold flex items-center gap-3"><CreditCard className="text-red-400"/> Borç Takip Listesi</h1>
                 <div className="flex items-center gap-4">
-                     <button onClick={() => setShowManualDebtModal(true)} disabled={isSubmitting} className="bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-bold shadow-lg transition-colors"><History size={20}/> Geçmişe Yönelik Borç Ekle</button>
+                     <button onClick={openManualDebtModal} disabled={isSubmitting} className="bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-bold shadow-lg transition-colors"><History size={20}/> Geçmişe Yönelik Borç Ekle</button>
                  <button onClick={handleExportDebtorsToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium"><FileDown size={20}/> Excel İndir</button>
                     <div className="bg-red-900/30 border border-red-500/50 px-6 py-3 rounded-xl flex flex-col items-end">
                         <span className="text-red-300 text-xs font-bold uppercase tracking-wider">Piyasadaki Toplam Alacak</span>
-                        <span className="text-2xl font-bold text-white">{totalReceivable} ₺</span>
+                        <span className="text-2xl font-bold text-white">{formatCurrencyForExcel(totalReceivable)}</span>
                     </div>
                 </div>
             </div>
@@ -360,7 +387,7 @@ const Debts = () => {
                                 <tr key={debtor._id} className="hover:bg-gray-750 print:hover:bg-transparent">
                                     <td className="px-4 py-4 font-bold text-white print:text-black print:p-2 print:border-r print:border-black">{debtor.name}</td>
                                     <td className="px-4 py-4 text-gray-400 print:text-black print:p-2 print:border-r print:border-black">{debtor.phone}</td>
-                                    <td className="px-4 py-4 text-right text-red-400 font-bold text-lg whitespace-nowrap print:text-black print:p-2 print:border-r print:border-black">{debtor.totalDebt} ₺</td>
+                                    <td className="px-4 py-4 text-right text-red-400 font-bold text-lg whitespace-nowrap print:text-black print:p-2 print:border-r print:border-black">{formatCurrencyForExcel(debtor.totalDebt)}</td>
                                     <td className="px-4 py-4 print:p-2">
                                         <div className="flex justify-end gap-2 no-print">
                                             <button onClick={() => openDetailModal(debtor)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2"><FileText size={14}/> Detay</button>
@@ -388,14 +415,14 @@ const Debts = () => {
                     <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-[500px] shadow-2xl animate-fade-in-down" onClick={e => e.stopPropagation()}>
                         <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4">
                             <h3 className="text-xl font-bold text-white flex items-center gap-2"><History className="text-orange-400"/> Geçmişe Yönelik Borç Ekle</h3>
-                            <button onClick={() => setShowManualDebtModal(false)} className="text-gray-400 hover:text-white"><X size={24}/></button>
+                            <button onClick={closeManualDebtModal} className="text-gray-400 hover:text-white"><X size={24}/></button>
                         </div>
                         <div className="space-y-4">
                             <div className="relative">
                                 <label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Müşteri Seçimi</label>
                                 <div className="relative">
                                     <Search className="absolute left-3 top-3 text-gray-500" size={18}/>
-                                    <input type="text" placeholder="Müşteri adı yazın..." className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 pl-10 rounded-lg focus:border-blue-500 outline-none" value={customerSearch} onChange={(e) => { setCustomerSearch(e.target.value); setShowCustomerResults(true); }} onFocus={() => setShowCustomerResults(true)}/>
+                                    <input type="text" placeholder="Müşteri adı yazın..." className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 pl-10 rounded-lg focus:border-blue-500 outline-none" value={customerSearch} onChange={(e) => handleCustomerSearchChange(e.target.value)} onFocus={() => setShowCustomerResults(true)}/>
                                 </div>
                                 {showCustomerResults && customerSearch && (
                                     <div className="absolute top-full left-0 w-full bg-gray-700 border border-gray-600 rounded-b-lg max-h-48 overflow-y-auto z-50 shadow-xl mt-1">
@@ -413,7 +440,7 @@ const Debts = () => {
                         </div>
                         <div className="flex gap-3 mt-8">
                             <button onClick={handleSaveManualDebt} disabled={isSubmitting} className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-lg font-bold shadow-lg transition-transform active:scale-95">{isSubmitting ? 'Kaydediliyor...' : 'TAMAM (KAYDET)'}</button>
-                            <button onClick={() => setShowManualDebtModal(false)} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg font-medium transition-colors">İptal</button>
+                            <button onClick={closeManualDebtModal} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg font-medium transition-colors">İptal</button>
                         </div>
                     </div>
                 </div>
@@ -451,7 +478,7 @@ const Debts = () => {
                                             <td className="py-3 align-top text-gray-300">{new Date(item.date).toLocaleDateString()} {new Date(item.date).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</td>
                                             <td className="py-3 align-top"><span className={`px-2 py-1 rounded text-xs font-bold ${item.isDebt ? 'bg-red-900/50 text-red-300' : 'bg-green-900/50 text-green-300'}`}>{item.type}</span></td>
                                             <td className="py-3 align-top text-gray-300">{item.description}</td>
-                                            <td className={`py-3 align-top text-right font-bold ${item.isDebt ? 'text-red-400' : 'text-green-400'}`}>{item.isDebt ? '+' : '-'}{item.amount} ₺</td>
+                                            <td className={`py-3 align-top text-right font-bold ${item.isDebt ? 'text-red-400' : 'text-green-400'}`}>{item.isDebt ? '+' : '-'}{formatCurrencyForExcel(item.amount)}</td>
                                             <td className="py-3 text-center">
                                                 {!item.isDebt && item._id && (
                                                     <button onClick={() => handleDeletePayment(item._id)} className="bg-red-600 hover:bg-red-700 text-white p-2 rounded text-xs font-bold transition-colors" title="Tahsilat kaydını sil">
@@ -465,7 +492,7 @@ const Debts = () => {
                             </table>
                         </div>
                         <div className="p-6 border-t border-gray-700 bg-gray-850 flex justify-end">
-                            <div className="text-xl font-bold text-white">Toplam Kalan Borç: <span className="text-red-400 ml-2">{selectedDebtor.totalDebt} ₺</span></div>
+                            <div className="text-xl font-bold text-white">Toplam Kalan Borç: <span className="text-red-400 ml-2">{formatCurrencyForExcel(selectedDebtor.totalDebt)}</span></div>
                         </div>
                     </div>
                 </div>
@@ -478,7 +505,7 @@ const Debts = () => {
             />
             <ConfirmationModal
                 isOpen={deleteDebtConfirmation.show}
-                message={`⚠️ ${deleteDebtConfirmation.data?.name} müşterisinin ${deleteDebtConfirmation.data?.totalDebt} ₺ borcunu silmek istediğinize emin misiniz?\n\n• Borç silinecek\n• Ürün stoğa eklenmeyecek\n• Tutar gider olarak kaydedilecek\n\nBu işlem geri alınamaz!`}
+                message={`⚠️ ${deleteDebtConfirmation.data?.name} müşterisinin ${formatCurrencyForExcel(deleteDebtConfirmation.data?.totalDebt)} borcunu silmek istediğinize emin misiniz?\n\n• Borç silinecek\n• Ürün stoğa eklenmeyecek\n• Tutar gider olarak kaydedilecek\n\nBu işlem geri alınamaz!`}
                 onConfirm={() => confirmDeleteDebtAction(confirmDeleteDebt)}
                 onCancel={cancelDeleteDebtConfirmation}
             />

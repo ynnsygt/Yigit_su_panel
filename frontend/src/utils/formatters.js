@@ -1,6 +1,7 @@
 /**
  * Excel formatter helpers
  */
+import { roundMoney } from './appHelpers.js';
 
 export const formatDateForExcel = (date) => {
   if (!date) return '';
@@ -20,5 +21,5 @@ export const formatCurrencyForExcel = (amount) => {
   if (amount === null || amount === undefined || amount === '') return '0 ₺';
   const numericAmount = Number(amount);
   if (!Number.isFinite(numericAmount)) return '0 ₺';
-  return `${numericAmount.toLocaleString('tr-TR')} ₺`;
+  return `${roundMoney(numericAmount).toLocaleString('tr-TR')} ₺`;
 };

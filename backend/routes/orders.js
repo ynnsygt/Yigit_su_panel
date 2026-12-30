@@ -15,6 +15,7 @@ const { parseLocalDate, getLocalDateString } = require('../utils/dateHelpers');
 const { requirePaymentMethod, normalizePaymentMethod } = require('../utils/paymentMethods');
 const { calculateCustomerDebts } = require('../utils/debtHelpers');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 const { schemas, validateBody } = require('../validation');
 
 const ALLOWED_STATUSES = ['Hazırlanıyor', 'Teslim Edildi'];
@@ -44,7 +45,7 @@ const validateOrderItems = (rawItems) => {
         const productName = typeof item.productName === 'string' && item.productName.trim() !== ''
             ? item.productName.trim()
             : undefined;
-        return { productId, productName, quantity, price, total: price * quantity };
+        return { productId, productName, quantity, price, total: roundMoney(price * quantity) };
     });
 };
 
@@ -236,10 +237,10 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                 ? '-'
                 : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
 
-            let totalAmount = items.reduce((sum, item) => sum + item.total, 0);
+            let totalAmount = roundMoney(items.reduce((sum, item) => sum + item.total, 0));
             if (items.length === 0) {
                 const providedTotal = toFiniteNumber(req.body.totalAmount);
-                totalAmount = providedTotal !== null && providedTotal >= 0 ? providedTotal : 0;
+                totalAmount = providedTotal !== null && providedTotal >= 0 ? roundMoney(providedTotal) : 0;
             }
 
             const applyCreate = async (txSession) => {
@@ -288,7 +289,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
             const providedItems = req.body.items === undefined ? undefined : validateOrderItems(req.body.items);
             let providedTotal;
             if (req.body.totalAmount !== undefined) {
-                providedTotal = requireNonNegativeNumber(req.body.totalAmount, 'Toplam tutar');
+                providedTotal = roundMoney(requireNonNegativeNumber(req.body.totalAmount, 'Toplam tutar'));
             }
 
             const applyUpdate = async (txSession) => {
@@ -329,7 +330,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
 
                     const updatePayload = { ...bodyUpdate, items: newItems };
                     if (providedItems !== undefined) {
-                        updatePayload.totalAmount = newItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+                        updatePayload.totalAmount = roundMoney(newItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0));
                     } else if (providedTotal !== undefined) {
                         updatePayload.totalAmount = providedTotal;
                     }
@@ -343,7 +344,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                         if (wasDebt || willBeDebt) {
                             const nextTotal = updatePayload.totalAmount !== undefined
                                 ? updatePayload.totalAmount
-                                : toFiniteNumber(existingOrder.totalAmount) || 0;
+                                : roundMoney(toFiniteNumber(existingOrder.totalAmount) || 0);
                             const debtSnapshot = await loadCustomerDebtSnapshot(
                                 { Order, Payment },
                                 existingOrder.customerId,

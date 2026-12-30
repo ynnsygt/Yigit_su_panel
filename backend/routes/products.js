@@ -12,6 +12,7 @@ const {
 const { withOptionalTransaction } = require('../utils/transaction');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 const { schemas, validateBody } = require('../validation');
 
 module.exports = ({ Product, Expense, Order }) => {
@@ -134,7 +135,7 @@ module.exports = ({ Product, Expense, Order }) => {
                 }
 
                 try {
-                    const cost = (updatedProduct.unitPrice || 0) * quantity;
+                    const cost = roundMoney((updatedProduct.unitPrice || 0) * quantity);
                     const newExpense = await new Expense({
                         title: `Zayi: ${updatedProduct.name} (${reason})`,
                         amount: cost,

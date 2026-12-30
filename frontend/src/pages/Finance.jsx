@@ -9,7 +9,7 @@ import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { API_URL } from '../config';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
-import { getLocalDateString } from '../utils/appHelpers';
+import { getLocalDateString, roundMoney } from '../utils/appHelpers';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 
 const EXPENSE_CATEGORIES = [
@@ -97,11 +97,11 @@ const Finance = () => {
     const handleAddExpense = async () => {
         if (isSubmitting) return;
         const note = newExpense.title.trim();
-        const amount = parseFloat(newExpense.amount);
-        if(!newExpense.amount || isNaN(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
+        const amount = roundMoney(parseFloat(newExpense.amount));
+        if(!newExpense.amount || !Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli gider bilgileri giriniz", "error"); return; }
         setIsSubmitting(true);
         try { 
-            const payload = { ...newExpense, title: note || newExpense.category };
+            const payload = { title: note || newExpense.category, amount, category: newExpense.category };
             await axios.post(`${API_URL}/api/expenses`, payload); 
             setShowExpenseModal(false); 
             setNewExpense({ title: '', amount: '', category: 'Genel' }); 
@@ -138,8 +138,8 @@ const Finance = () => {
         if (isSubmitting) return;
         const t = editModal.transaction;
         if (!t) return;
-        const amount = parseFloat(editData.amount);
-        if (isNaN(amount) || amount <= 0) { showToastMessage('Lütfen geçerli bir tutar giriniz', 'error'); return; }
+        const amount = roundMoney(parseFloat(editData.amount));
+        if (!Number.isFinite(amount) || amount <= 0) { showToastMessage('Lütfen geçerli bir tutar giriniz', 'error'); return; }
 
         setIsSubmitting(true);
         try {

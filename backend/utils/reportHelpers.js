@@ -1,5 +1,6 @@
 const { getLocalDayRange, isValidDateString } = require('./dateHelpers');
 const { createHttpError } = require('./validation');
+const { roundMoney } = require('./money');
 const {
     buildProductCostMap,
     resolveUnitCost
@@ -105,21 +106,23 @@ const summarizeProductSales = ({
     });
 
     return Array.from(salesMap.values()).map((sale) => {
-        const unitCost = sale.totalQuantity > 0 ? sale.totalCost / sale.totalQuantity : 0;
-        const profit = sale.totalRevenue - sale.totalCost;
-        const avgPrice = sale.totalQuantity > 0 ? sale.weightedPrice / sale.totalQuantity : 0;
+        const totalRevenue = roundMoney(sale.totalRevenue);
+        const totalCost = roundMoney(sale.totalCost);
+        const unitCost = sale.totalQuantity > 0 ? roundMoney(sale.totalCost / sale.totalQuantity) : 0;
+        const profit = roundMoney(totalRevenue - totalCost);
+        const avgPrice = sale.totalQuantity > 0 ? roundMoney(sale.weightedPrice / sale.totalQuantity) : 0;
 
         return {
             productId: sale.productId,
             productName: sale.productName,
             totalQuantity: sale.totalQuantity,
-            totalRevenue: sale.totalRevenue,
+            totalRevenue,
             orderCount: sale.orderCount,
-            avgPrice: Math.round(avgPrice * 100) / 100,
+            avgPrice,
             unitCost,
-            totalCost: sale.totalCost,
+            totalCost,
             profit,
-            profitMargin: sale.totalRevenue > 0 ? parseFloat(((profit / sale.totalRevenue) * 100).toFixed(2)) : 0
+            profitMargin: totalRevenue > 0 ? parseFloat(((profit / totalRevenue) * 100).toFixed(2)) : 0
         };
     }).sort((a, b) => b.totalRevenue - a.totalRevenue);
 };

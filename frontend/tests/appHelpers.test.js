@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   validateRequired,
   validateAmount,
+  roundMoney,
   getLocalDateString,
   parseLocalDate,
   getLocalDayRange,
@@ -19,6 +20,14 @@ test('validation helpers validate required fields and amounts', () => {
   assert.equal(validateAmount('0'), false);
   assert.equal(validateAmount(-1), false);
   assert.equal(validateAmount('abc'), false);
+});
+
+test('roundMoney rounds monetary values to two decimals', () => {
+  assert.equal(roundMoney(0.1 + 0.2), 0.3);
+  assert.equal(roundMoney(1.005), 1.01);
+  assert.equal(roundMoney(-2.675), -2.68);
+  assert.equal(roundMoney('abc'), 0);
+  assert.equal(Object.is(roundMoney(-0), 0), true);
 });
 
 test('date helpers create local and server day ranges', () => {
@@ -65,4 +74,5 @@ test('formatters format dates and currency for Excel', () => {
   assert.equal(formatCurrencyForExcel('abc'), '0 ₺');
   assert.match(formatCurrencyForExcel(1234.5), /1\.234,5\s₺/);
   assert.match(formatCurrencyForExcel('1234.5'), /1\.234,5\s₺/);
+  assert.match(formatCurrencyForExcel(0.1 + 0.2), /^0,3\s₺$/);
 });
