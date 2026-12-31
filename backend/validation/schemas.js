@@ -52,11 +52,12 @@ const orderItem = z.object({
 }).passthrough();
 
 const orderCreate = z.object({
-    customerName: requiredString('Müşteri adı'),
+    customerName: optionalString('Müşteri adı'),
     customerId: objectId('müşteri kimliği'),
     items: z.array(orderItem).optional(),
     totalAmount: nonNegativeNumber('Toplam tutar').optional(),
-    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional()
+    paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
+    note: optionalString('Not')
 }).passthrough();
 
 const orderUpdate = z.object({

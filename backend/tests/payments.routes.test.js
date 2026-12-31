@@ -185,6 +185,51 @@ test('POST /api/payments rejects an order belonging to another customer', async 
   });
 });
 
+test('POST /api/payments rejects orders that are not delivered debt orders', async () => {
+  const orderId = '507f1f77bcf86cd799439014';
+  for (const lookup of [
+    { _id: orderId, customerId, status: 'Bekliyor', paymentMethod: 'Borç' },
+    { _id: orderId, customerId, status: 'Teslim Edildi', paymentMethod: 'Nakit' }
+  ]) {
+    const harness = createHarness({
+      debtOrders: [debtOrder(100)],
+      orderLookup: lookup
+    });
+    await withServer(harness, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customerId, amount: 10, method: 'Nakit', orderId })
+      });
+      const body = await res.json();
+
+      assert.equal(res.status, 400);
+      assert.match(body.error, /teslim edilmiş borç siparişine/);
+      assert.equal(harness.createdPayments.length, 0);
+    });
+  }
+});
+
+test('POST /api/payments accepts a delivered debt order for the same customer', async () => {
+  const orderId = '507f1f77bcf86cd799439015';
+  const harness = createHarness({
+    debtOrders: [debtOrder(100)],
+    orderLookup: { _id: orderId, customerId, status: 'Teslim Edildi', paymentMethod: 'Borç' }
+  });
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId, amount: 9.994, method: 'Nakit', orderId })
+    });
+    const body = await res.json();
+
+    assert.equal(res.status, 201);
+    assert.equal(body.amount, 9.99);
+    assert.equal(body.orderId, orderId);
+  });
+});
+
 test('PUT and DELETE reject written-off payments', async () => {
   const existingPayment = {
     _id: paymentId,

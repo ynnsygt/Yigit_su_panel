@@ -13,7 +13,7 @@ import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
-import { getLocalDateString, roundMoney } from '../utils/appHelpers';
+import { getLocalDateString, getDateRangeError, roundMoney } from '../utils/appHelpers';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
@@ -65,8 +65,16 @@ const Orders = () => {
   const nextOrdersRequest = useLatestRequest();
   const nextCustomerSearchRequest = useLatestRequest();
 
+  const dateRangeError = getDateRangeError(startDate, endDate);
+
   const fetchData = useCallback(async (page = 1, append = false) => {
     if (!isReady) return;
+    const rangeError = getDateRangeError(startDate, endDate);
+    if (rangeError) {
+      setIsLoading(false);
+      setLoadError('');
+      return;
+    }
     const isLatest = nextOrdersRequest();
     setIsLoading(true);
     setLoadError('');
@@ -110,6 +118,10 @@ const Orders = () => {
   const completedOrders = orders.filter(o => o.status === 'Teslim Edildi');
 
   const handleExportOrdersToExcel = async () => {
+    if (dateRangeError) {
+      showToastMessage(dateRangeError, 'error');
+      return;
+    }
     try {
       const ordersRes = await axios.get(`${API_URL}/api/orders`, {
         params: { startDate, endDate }
@@ -392,6 +404,12 @@ const Orders = () => {
           </div>
         </div>
       </div>
+
+      {dateRangeError && (
+        <div className="mb-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-4 py-2 text-sm text-yellow-200 no-print">
+          {dateRangeError}
+        </div>
+      )}
 
       {loadError && (
         <div className="mb-6 no-print">

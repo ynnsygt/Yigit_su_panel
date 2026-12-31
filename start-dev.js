@@ -11,6 +11,7 @@ const MONGO_HOST = process.env.MONGO_HOST || '127.0.0.1';
 const MONGO_PORT = Number(process.env.MONGO_PORT || 27017);
 const CONNECT_TIMEOUT_MS = 30000;
 const POLL_INTERVAL_MS = 500;
+const DATA_ROOT = process.env.MONGO_DATA_ROOT || path.join(os.homedir(), '.yigit-su-panel', 'mongodb');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -27,23 +28,66 @@ const isPortOpen = (host, port) => new Promise((resolve) => {
   socket.once('error', () => done(false));
 });
 
+const compareVersionsDesc = (a, b) => {
+  const partsA = a.split('.').map((part) => Number(part) || 0);
+  const partsB = b.split('.').map((part) => Number(part) || 0);
+  for (let i = 0; i < Math.max(partsA.length, partsB.length); i += 1) {
+    const diff = (partsB[i] || 0) - (partsA[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
+
+const findMongodInPath = () => {
+  const result = spawnSync(isWindows ? 'where' : 'which', ['mongod'], {
+    encoding: 'utf8',
+    shell: false
+  });
+  if (result.status !== 0 || !result.stdout) return null;
+  const first = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+  return first && fs.existsSync(first) ? first : null;
+};
+
 const findMongodBinary = () => {
-  const paths = [];
+  const pathCandidate = findMongodInPath();
+  if (pathCandidate) return pathCandidate;
+
+  const candidates = [];
 
   if (isWindows) {
-    const base = 'C:\\Program Files\\MongoDB\\Server';
-    if (fs.existsSync(base)) {
-      const versions = fs.readdirSync(base).sort().reverse();
+    const bases = [
+      'C:\\Program Files\\MongoDB\\Server',
+      'C:\\Program Files (x86)\\MongoDB\\Server'
+    ];
+    for (const base of bases) {
+      if (!fs.existsSync(base)) continue;
+      const versions = fs.readdirSync(base).sort(compareVersionsDesc);
       for (const version of versions) {
         const candidate = path.join(base, version, 'bin', 'mongod.exe');
-        if (fs.existsSync(candidate)) paths.push(candidate);
+        if (fs.existsSync(candidate)) candidates.push(candidate);
       }
     }
   } else {
-    paths.push('/usr/bin/mongod', '/usr/local/bin/mongod', '/opt/homebrew/bin/mongod');
+    candidates.push('/usr/bin/mongod', '/usr/local/bin/mongod', '/opt/homebrew/bin/mongod');
   }
 
-  return paths.find((candidate) => fs.existsSync(candidate)) || null;
+  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
+};
+
+const killProcessTree = (child) => {
+  if (!child || !child.pid) return;
+  if (isWindows) {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore already-exited processes
+  }
 };
 
 const tryStartMongo = async () => {
@@ -66,21 +110,19 @@ const tryStartMongo = async () => {
     }
   }
 
-  // Servis yoksa veya başlamadıysa mongod binary'sini doğrudan başlatmayı dene
   await sleep(1000);
   if (!(await isPortOpen(MONGO_HOST, MONGO_PORT))) {
     const mongodPath = findMongodBinary();
     if (!mongodPath) {
       console.error('\n❌ MongoDB başlatılamadı!');
-      console.error('   mongod.exe bulunamadı ve MongoDB servisi çalışmıyor.');
+      console.error('   mongod.exe PATH\'te veya standart kurulum klasöründe bulunamadı ve MongoDB servisi çalışmıyor.');
       console.error('\n💡 Çözüm: MongoDB 8.x/9.x Community kurun veya');
       console.error('   MongoDB servisini başlatın ("net start MongoDB").');
       process.exit(1);
     }
 
-    const installDir = path.resolve(path.dirname(mongodPath), '..');
-    const dataDir = path.join(installDir, 'data');
-    const logDir = path.join(installDir, 'log');
+    const dataDir = process.env.MONGO_DATA_DIR || path.join(DATA_ROOT, 'data');
+    const logDir = process.env.MONGO_LOG_DIR || path.join(DATA_ROOT, 'log');
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(logDir, { recursive: true });
 
@@ -127,7 +169,7 @@ const main = async () => {
   if (!connected) {
     console.error(`\n❌ MongoDB'ye ${MONGO_HOST}:${MONGO_PORT} üzerinden bağlanılamadı.`);
     console.error('   Frontend ve backend başlatılmadı. Lütfen MongoDB servisini kontrol edin.');
-    if (startedByUs) mongoProcess?.kill();
+    if (startedByUs) killProcessTree(mongoProcess);
     process.exit(1);
   }
 
@@ -140,19 +182,24 @@ const main = async () => {
     cwd: __dirname
   });
 
+  let shuttingDown = false;
   const shutdown = (code = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('\n\n⏹️  Uygulamalar kapatılıyor...');
-    if (startedByUs) mongoProcess?.kill();
-    concurrently?.kill();
+    killProcessTree(concurrently);
+    if (startedByUs) killProcessTree(mongoProcess);
     process.exit(code);
   };
 
   concurrently.on('exit', (code) => {
-    if (startedByUs) mongoProcess?.kill();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (startedByUs) killProcessTree(mongoProcess);
     process.exit(code ?? 0);
   });
 
-  ['SIGINT', 'SIGTERM'].forEach((signal) => {
+  ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => {
     process.on(signal, () => shutdown(0));
   });
 };

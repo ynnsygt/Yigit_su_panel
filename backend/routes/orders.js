@@ -41,7 +41,7 @@ const validateOrderItems = (rawItems) => {
         }
         const productId = requireObjectId(item.productId, 'ürün kimliği');
         const quantity = requirePositiveInteger(item.quantity, 'Adet');
-        const price = requireNonNegativeNumber(item.price, 'Birim fiyat');
+        const price = roundMoney(requireNonNegativeNumber(item.price, 'Birim fiyat'));
         const productName = typeof item.productName === 'string' && item.productName.trim() !== ''
             ? item.productName.trim()
             : undefined;
@@ -93,7 +93,7 @@ const loadProductSnapshotMap = async (Product, items, findOptions = {}) => {
         }
         cache[productId] = {
             name: product.name || '',
-            unitCost: toFiniteNumber(product.unitPrice) || 0,
+            unitCost: roundMoney(toFiniteNumber(product.unitPrice) || 0),
             stock: toFiniteNumber(product.stock)
         };
     }
@@ -107,7 +107,7 @@ const applyProductSnapshots = (items, cache = {}) => (items || []).map((item) =>
     return {
         ...plain,
         productName: plain?.productName || info?.name || '',
-        unitCost: info ? info.unitCost : (toFiniteNumber(plain?.unitCost) || 0)
+        unitCost: info ? info.unitCost : roundMoney(toFiniteNumber(plain?.unitCost) || 0)
     };
 });
 
@@ -230,12 +230,13 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
 
     router.post('/', validateBody(schemas.orderCreate), async (req, res, next) => {
         try {
-            const customerName = requireString(req.body.customerName, 'Müşteri adı');
             const customerId = requireObjectId(req.body.customerId, 'müşteri kimliği');
+            const fallbackCustomerName = typeof req.body.customerName === 'string' ? req.body.customerName.trim() : '';
             const items = validateOrderItems(req.body.items === undefined ? [] : req.body.items);
             const paymentMethod = req.body.paymentMethod === undefined || req.body.paymentMethod === '-'
                 ? '-'
                 : requirePaymentMethod(req.body.paymentMethod, 'Ödeme yöntemi');
+            const note = req.body.note === undefined ? '' : optionalString(req.body.note, 'Not');
 
             let totalAmount = roundMoney(items.reduce((sum, item) => sum + item.total, 0));
             if (items.length === 0) {
@@ -247,7 +248,11 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                 const findOptions = txSession ? { session: txSession } : {};
                 const saveOptions = txSession ? { session: txSession } : {};
 
-                await ensureCustomerExists(Customer, customerId, txSession);
+                const customer = await ensureCustomerExists(Customer, customerId, txSession);
+                const customerName = customer?.name?.trim() || fallbackCustomerName;
+                if (!customerName) {
+                    throw createHttpError(400, 'Müşteri adı zorunludur');
+                }
 
                 const productCache = await loadProductSnapshotMap(Product, items, findOptions);
                 const finalItems = applyProductSnapshots(items, productCache);
@@ -258,6 +263,7 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     items: finalItems,
                     totalAmount,
                     paymentMethod,
+                    note,
                     date: new Date()
                 }).save(saveOptions);
             };
@@ -305,12 +311,22 @@ module.exports = ({ Order, Product, Customer, Payment }) => {
                     throw createHttpError(400, 'Teslim edilmiş siparişin ödeme yöntemi boş bırakılamaz');
                 }
 
+                const targetCustomerId = bodyUpdate.customerId !== undefined
+                    ? bodyUpdate.customerId
+                    : (existingOrder.customerId ? String(existingOrder.customerId) : undefined);
                 if (bodyUpdate.customerId !== undefined) {
-                    await ensureCustomerExists(Customer, bodyUpdate.customerId, txSession);
                     const currentCustomerId = existingOrder.customerId ? String(existingOrder.customerId) : '';
                     if (existingOrder.status === 'Teslim Edildi' && bodyUpdate.customerId !== currentCustomerId) {
                         throw createHttpError(400, 'Teslim edilmiş siparişin müşterisi değiştirilemez');
                     }
+                }
+                const targetCustomer = targetCustomerId
+                    ? await ensureCustomerExists(Customer, targetCustomerId, txSession)
+                    : null;
+                if (targetCustomer?.name) {
+                    bodyUpdate.customerName = targetCustomer.name;
+                } else if (bodyUpdate.customerName !== undefined) {
+                    bodyUpdate.customerName = requireString(bodyUpdate.customerName, 'Müşteri adı');
                 }
 
                 const oldItems = Array.isArray(existingOrder.items) ? existingOrder.items : [];

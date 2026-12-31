@@ -39,11 +39,15 @@ module.exports = ({ Product, Expense, Order }) => {
 
     router.post('/', validateBody(schemas.productCreate), async (req, res, next) => {
         try {
+            const salePrice = roundMoney(requirePositiveNumber(req.body.salePrice, 'Satış fiyatı'));
+            if (salePrice <= 0) {
+                throw createHttpError(400, 'Satış fiyatı pozitif bir sayı olmalıdır');
+            }
             const productData = {
                 name: requireString(req.body.name, 'Ürün adı'),
                 category: req.body.category === undefined ? 'Su' : (optionalString(req.body.category, 'Kategori') || 'Su'),
-                unitPrice: req.body.unitPrice === undefined ? 0 : requireNonNegativeNumber(req.body.unitPrice, 'Birim fiyat'),
-                salePrice: requirePositiveNumber(req.body.salePrice, 'Satış fiyatı'),
+                unitPrice: req.body.unitPrice === undefined ? 0 : roundMoney(requireNonNegativeNumber(req.body.unitPrice, 'Birim fiyat')),
+                salePrice,
                 stock: req.body.stock === undefined ? 0 : requireNonNegativeInteger(req.body.stock, 'Stok')
             };
             const newProduct = await new Product(productData).save();
@@ -59,8 +63,13 @@ module.exports = ({ Product, Expense, Order }) => {
             const update = {};
             if (req.body.name !== undefined) update.name = requireString(req.body.name, 'Ürün adı');
             if (req.body.category !== undefined) update.category = optionalString(req.body.category, 'Kategori');
-            if (req.body.unitPrice !== undefined) update.unitPrice = requireNonNegativeNumber(req.body.unitPrice, 'Birim fiyat');
-            if (req.body.salePrice !== undefined) update.salePrice = requirePositiveNumber(req.body.salePrice, 'Satış fiyatı');
+            if (req.body.unitPrice !== undefined) update.unitPrice = roundMoney(requireNonNegativeNumber(req.body.unitPrice, 'Birim fiyat'));
+            if (req.body.salePrice !== undefined) {
+                update.salePrice = roundMoney(requirePositiveNumber(req.body.salePrice, 'Satış fiyatı'));
+                if (update.salePrice <= 0) {
+                    throw createHttpError(400, 'Satış fiyatı pozitif bir sayı olmalıdır');
+                }
+            }
             if (req.body.stock !== undefined) update.stock = requireNonNegativeInteger(req.body.stock, 'Stok');
 
             const updatedProduct = await Product.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });

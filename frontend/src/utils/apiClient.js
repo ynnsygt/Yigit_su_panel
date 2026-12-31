@@ -15,6 +15,9 @@ export const attachIdempotencyInterceptors = (
   { maxRetries = 1, retryDelayMs = 300 } = {}
 ) => {
   instance.interceptors.request.use((config) => {
+    if (config.timeout === undefined) {
+      config.timeout = 15000;
+    }
     const apiKey = import.meta.env?.VITE_API_KEY;
     if (apiKey && !config.headers['X-API-Key']) {
       config.headers['X-API-Key'] = apiKey;

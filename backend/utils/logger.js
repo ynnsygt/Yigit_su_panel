@@ -2,11 +2,50 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_LOG_DIR = path.join(__dirname, '..', 'logs');
+const DEFAULT_MAX_BYTES = Number(process.env.LOG_MAX_BYTES) > 0
+    ? Number(process.env.LOG_MAX_BYTES)
+    : 5 * 1024 * 1024;
+const DEFAULT_MAX_FILES = Number(process.env.LOG_MAX_FILES) > 0
+    ? Number(process.env.LOG_MAX_FILES)
+    : 5;
+
+const moveWithOverwrite = async (from, to) => {
+    await fs.promises.rm(to, { force: true });
+    await fs.promises.rename(from, to);
+};
+
+const rotateIfNeeded = async (filePath, maxBytes, maxFiles) => {
+    if (!(maxBytes > 0) || !(maxFiles > 0)) return;
+    let stats;
+    try {
+        stats = await fs.promises.stat(filePath);
+    } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+    }
+    if (stats.size < maxBytes) return;
+
+    for (let index = maxFiles; index >= 1; index -= 1) {
+        const target = `${filePath}.${index}`;
+        if (index === maxFiles) {
+            await fs.promises.rm(target, { force: true });
+        } else {
+            await moveWithOverwrite(`${filePath}.${index}`, target).catch((error) => {
+                if (error.code !== 'ENOENT') throw error;
+            });
+        }
+    }
+    await moveWithOverwrite(filePath, `${filePath}.1`).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+    });
+};
 
 const createLogger = ({
     logDir = DEFAULT_LOG_DIR,
     fileEnabled = true,
-    consoleEnabled = true
+    consoleEnabled = true,
+    maxBytes = DEFAULT_MAX_BYTES,
+    maxFiles = DEFAULT_MAX_FILES
 } = {}) => {
     let writeQueue = Promise.resolve();
 
@@ -28,7 +67,9 @@ const createLogger = ({
             writeQueue = writeQueue
                 .then(async () => {
                     await fs.promises.mkdir(logDir, { recursive: true });
-                    await fs.promises.appendFile(path.join(logDir, file), `${line}\n`);
+                    const filePath = path.join(logDir, file);
+                    await rotateIfNeeded(filePath, maxBytes, maxFiles);
+                    await fs.promises.appendFile(filePath, `${line}\n`);
                 })
                 .catch(() => {});
         }
@@ -50,5 +91,6 @@ const logger = createLogger({
 
 module.exports = {
     createLogger,
+    rotateIfNeeded,
     logger
 };

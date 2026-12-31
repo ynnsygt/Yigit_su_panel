@@ -293,7 +293,7 @@ const Reports = () => {
               </thead>
               <tbody className="divide-y divide-gray-700">
                 {(profitData?.costs?.byProduct || []).map((p) => (
-                  <tr key={p.productName}>
+                  <tr key={p.productId || p.productName}>
                     <td className="p-3 font-medium">{p.productName}</td>
                     <td className="p-3 text-right">{p.quantity}</td>
                     <td className="p-3 text-right">{formatCurrencyForExcel(p.revenue)}</td>
@@ -314,7 +314,7 @@ const Reports = () => {
               </thead>
               <tbody className="divide-y divide-gray-700">
                 {(salesData.sales || []).map((p) => (
-                  <tr key={p.productName}>
+                  <tr key={p.productId || p.productName}>
                     <td className="p-3 font-medium">{p.productName}</td>
                     <td className="p-3 text-right">{p.totalQuantity}</td>
                     <td className="p-3 text-right">{formatCurrencyForExcel(p.totalRevenue)}</td>

@@ -47,10 +47,18 @@ test('summarizeProductSales combines delivered orders with cost and profit', () 
   assert.equal(sales[0].profitMargin, 60);
 });
 
-test('pagination helpers parse valid limits and build response metadata', () => {
+test('pagination helpers validate strict digit parameters and build response metadata', () => {
   const pagination = getPagination({ page: '2', limit: '10' });
   assert.deepEqual(pagination, { page: 2, limit: 10, skip: 10 });
-  assert.equal(getPagination({ page: '0', limit: '10' }), null);
+  assert.equal(getPagination({}), null);
+  assert.throws(() => getPagination({ page: '0', limit: '10' }), /Sayfa numarası/);
+  assert.throws(() => getPagination({ page: '1.5', limit: '10' }), /Geçersiz/);
+  assert.throws(() => getPagination({ page: '1', limit: '10abc' }), /Geçersiz/);
+  assert.throws(() => getPagination({ page: '1', limit: '0' }), /Limit/);
+  assert.throws(() => getPagination({ page: '1', limit: '201' }), /Limit/);
+  assert.throws(() => getPagination({ page: '1' }), /birlikte/);
+  assert.throws(() => getPagination({ page: '-1', limit: '10' }), /Geçersiz/);
+  assert.throws(() => getPagination({ page: '1e2', limit: '10' }), /Geçersiz/);
   assert.deepEqual(buildPaginatedResponse([1, 2], pagination, 25), {
     data: [1, 2],
     pagination: { page: 2, limit: 10, total: 25, totalPages: 3 }

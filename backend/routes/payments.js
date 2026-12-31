@@ -9,9 +9,10 @@ const { getPagination, buildPaginatedResponse } = require('../utils/pagination')
 const { withOptionalTransaction } = require('../utils/transaction');
 const { withKeyedMutex } = require('../utils/keyedMutex');
 const { calculateCustomerDebts, filterDebtOrders } = require('../utils/debtHelpers');
-const { requireCollectionPaymentMethod } = require('../utils/paymentMethods');
+const { requireCollectionPaymentMethod, normalizePaymentMethod } = require('../utils/paymentMethods');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 const { schemas, validateBody } = require('../validation');
 
 const loadDebtSources = async ({ Order, Payment }, session) => {
@@ -63,7 +64,10 @@ module.exports = ({ Payment, Order, Customer }) => {
     router.post('/', validateBody(schemas.paymentCreate), async (req, res, next) => {
         try {
             const customerId = requireObjectId(req.body.customerId, 'müşteri kimliği');
-            const amount = requirePositiveNumber(req.body.amount, 'Tahsilat tutarı');
+            const amount = roundMoney(requirePositiveNumber(req.body.amount, 'Tahsilat tutarı'));
+            if (amount <= 0) {
+                throw createHttpError(400, 'Tahsilat tutarı pozitif bir sayı olmalıdır');
+            }
             const method = requireCollectionPaymentMethod(req.body.method, 'Ödeme yöntemi', 'Nakit');
             const orderId = req.body.orderId === undefined || req.body.orderId === null || req.body.orderId === ''
                 ? undefined
@@ -78,8 +82,11 @@ module.exports = ({ Payment, Order, Customer }) => {
                     if (!order) {
                         throw createHttpError(400, 'Sipariş bulunamadı');
                     }
-                    if (order.customerId && String(order.customerId) !== customerId) {
+                    if (!order.customerId || String(order.customerId) !== customerId) {
                         throw createHttpError(400, 'Sipariş bu müşteriye ait değil');
+                    }
+                    if (order.status !== 'Teslim Edildi' || normalizePaymentMethod(order.paymentMethod) !== 'Borç') {
+                        throw createHttpError(400, 'Tahsilat yalnızca teslim edilmiş borç siparişine bağlanabilir');
                     }
                 }
                 const { orders, payments } = await loadDebtSources({ Order, Payment }, txSession);
@@ -136,7 +143,10 @@ module.exports = ({ Payment, Order, Customer }) => {
 
                 const update = {};
                 if (req.body.amount !== undefined) {
-                    update.amount = requirePositiveNumber(req.body.amount, 'Tahsilat tutarı');
+                    update.amount = roundMoney(requirePositiveNumber(req.body.amount, 'Tahsilat tutarı'));
+                    if (update.amount <= 0) {
+                        throw createHttpError(400, 'Tahsilat tutarı pozitif bir sayı olmalıdır');
+                    }
                 }
                 if (req.body.method !== undefined) {
                     update.method = requireCollectionPaymentMethod(req.body.method, 'Ödeme yöntemi');

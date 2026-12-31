@@ -1,5 +1,6 @@
 const express = require('express');
 const {
+    createHttpError,
     requireObjectId,
     requireString,
     optionalString,
@@ -8,6 +9,7 @@ const {
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 const { schemas, validateBody } = require('../validation');
 
 module.exports = ({ Expense }) => {
@@ -38,9 +40,13 @@ module.exports = ({ Expense }) => {
         try {
             const category = req.body.category === undefined ? 'Genel' : (optionalString(req.body.category, 'Kategori').trim() || 'Genel');
             const note = optionalString(req.body.title, 'Gider notu');
+            const amount = roundMoney(requirePositiveNumber(req.body.amount, 'Gider tutarı'));
+            if (amount <= 0) {
+                throw createHttpError(400, 'Gider tutarı pozitif bir sayı olmalıdır');
+            }
             const newExpense = new Expense({
                 title: note?.trim() || category,
-                amount: requirePositiveNumber(req.body.amount, 'Gider tutarı'),
+                amount,
                 category,
                 date: new Date()
             });
@@ -56,7 +62,12 @@ module.exports = ({ Expense }) => {
             const id = requireObjectId(req.params.id, 'gider kimliği');
             const update = {};
             if (req.body.title !== undefined) update.title = requireString(req.body.title, 'Gider açıklaması');
-            if (req.body.amount !== undefined) update.amount = requirePositiveNumber(req.body.amount, 'Gider tutarı');
+            if (req.body.amount !== undefined) {
+                update.amount = roundMoney(requirePositiveNumber(req.body.amount, 'Gider tutarı'));
+                if (update.amount <= 0) {
+                    throw createHttpError(400, 'Gider tutarı pozitif bir sayı olmalıdır');
+                }
+            }
             if (req.body.category !== undefined) update.category = optionalString(req.body.category, 'Kategori');
 
             const updatedExpense = await Expense.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });

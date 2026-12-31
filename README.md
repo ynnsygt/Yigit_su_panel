@@ -41,17 +41,26 @@ TZ=Europe/Istanbul
 # BACKUP_DIR=C:/Users/kullanici/Desktop/Yigit_su_panel_yedek
 # Uygulama açılırken otomatik yedek alınsın mı? (varsayılan: true)
 # BACKUP_ON_START=true
+# Saklanacak yedek sayısı (varsayılan: 7)
+# BACKUP_RETENTION=7
+# Log rotation (varsayılan: 5 MB, 5 eski dosya)
+# LOG_MAX_BYTES=5242880
+# LOG_MAX_FILES=5
 ```
 
 `frontend/.env`:
 
 ```env
 VITE_API_URL=http://localhost:5000
-# Backend'de API_KEY tanımlıysa aynı değer:
-# VITE_API_KEY=uzun-rastgele-bir-anahtar
 ```
 
-Üretimde frontend aynı origin üzerinden `/api` reverse proxy kullanıyorsa `VITE_API_URL` boş bırakılabilir.
+`VITE_API_KEY` gizli bir değerdir; takip edilen `.env` veya `.env.production` dosyalarına yazılmamalıdır. Geliştirme için `frontend/.env.development.local` (git tarafından ignore edilir) kullanılabilir:
+
+```env
+VITE_API_KEY=uzun-rastgele-bir-anahtar
+```
+
+Üretimde frontend aynı origin üzerinden `/api` reverse proxy kullanıyorsa `VITE_API_URL` boş bırakılabilir. API anahtarı production build'e gömülmemelidir.
 
 ## Çalıştırma
 
@@ -111,7 +120,10 @@ ecosystem.config.js      # PM2 tek instance (fork) yapılandırması
 
 - Sunucu açılırken ve her gün 02:00'de `backend/backup-database.js` script'ini çalıştırır; aynı gün için yedek zaten alınmışsa tekrar yedek almaz.
 - Manuel yedek: `npm --prefix backend run db:backup`
-- Yedekler `BACKUP_DIR` klasörüne (tanımlı değilse `backend/backups/`) JSON olarak yazılır ve son 5 yedek saklanır.
+- Yedekler `BACKUP_DIR` klasörüne (tanımlı değilse `backend/backups/`) JSON olarak yazılır; varsayılan olarak son 7 yedek saklanır (`BACKUP_RETENTION` ile değiştirilebilir).
+- Yedekleme başarısız olursa `BACKUP_DIR/last_backup_alert.json` uyarı dosyası oluşturulur ve hataya ait log kaydı tutulur.
+- Uygulama logları `backend/logs/` altında yazılır ve boyut bazlı rotate edilir (`LOG_MAX_BYTES`, `LOG_MAX_FILES`).
+- `npm run dev` MongoDB'yi PATH'ten veya standart kurulum klasöründen bulur; doğrudan başlatma gerektiğinde verileri `~/.yigit-su-panel/mongodb` altında tutar.
 - Açılış yedeğini kapatmak için `BACKUP_ON_START=false` kullanılabilir.
 - Sağlık kontrolü: `GET http://localhost:5000/api/health`
 

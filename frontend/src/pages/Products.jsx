@@ -4,7 +4,7 @@ import { Plus, Trash2, FileDown, AlertOctagon } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useLatestRequest } from '../hooks/useLatestRequest';
-import { validateRequired, validateAmount, roundMoney } from '../utils/appHelpers';
+import { validateRequired, validateAmount, validateNonNegativeAmount, roundMoney } from '../utils/appHelpers';
 import { formatCurrencyForExcel } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection } from '../utils/excelTemplates';
 import { Toast, LoadingSpinner, ConfirmationModal, PrintHeader, ErrorState } from '../components/shared';
@@ -89,7 +89,7 @@ const Products = () => {
       showToast("Satış fiyatı geçerli olmalıdır", 'error'); 
       return; 
     }
-    if (!validateAmount(unitPrice, -1)) { 
+    if (!validateNonNegativeAmount(unitPrice)) { 
       showToast("Birim fiyat geçerli olmalıdır", 'error'); 
       return; 
     }

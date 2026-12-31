@@ -12,6 +12,7 @@ const { withOptionalTransaction } = require('../utils/transaction');
 const { withKeyedMutex } = require('../utils/keyedMutex');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { respondWithError } = require('../utils/routeErrors');
+const { roundMoney } = require('../utils/money');
 const { schemas, validateBody } = require('../validation');
 
 const loadCustomerSources = async ({ Order, Payment }, customerId, session) => {
@@ -30,7 +31,10 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
         try {
             const customerId = requireObjectId(req.body.customerId, 'müşteri kimliği');
             const fallbackName = requireString(req.body.customerName, 'Müşteri adı');
-            const amount = requirePositiveNumber(req.body.amount, 'Borç tutarı');
+            const amount = roundMoney(requirePositiveNumber(req.body.amount, 'Borç tutarı'));
+            if (amount <= 0) {
+                throw createHttpError(400, 'Borç tutarı pozitif bir sayı olmalıdır');
+            }
             const date = optionalDate(req.body.date, 'tarih');
             const description = req.body.description === undefined ? '' : optionalString(req.body.description, 'Açıklama');
 
@@ -85,8 +89,11 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                 }
 
                 const nextAmount = req.body.amount !== undefined
-                    ? requirePositiveNumber(req.body.amount, 'Borç tutarı')
+                    ? roundMoney(requirePositiveNumber(req.body.amount, 'Borç tutarı'))
                     : existing.totalAmount;
+                if (req.body.amount !== undefined && nextAmount <= 0) {
+                    throw createHttpError(400, 'Borç tutarı pozitif bir sayı olmalıdır');
+                }
 
                 if (existing.customerId && req.body.amount !== undefined) {
                     const { orders, payments } = await loadCustomerSources({ Order, Payment }, existing.customerId, txSession);

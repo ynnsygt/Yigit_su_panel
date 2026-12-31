@@ -9,7 +9,7 @@ import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { API_URL } from '../config';
 import { formatCurrencyForExcel, formatDateForExcel } from '../utils/formatters';
-import { getLocalDateString, roundMoney } from '../utils/appHelpers';
+import { getLocalDateString, getDateRangeError, roundMoney } from '../utils/appHelpers';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 
 const EXPENSE_CATEGORIES = [
@@ -81,16 +81,17 @@ const Finance = () => {
         }
     }, [nextStatsRequest]);
     
+    const dateRangeError = getDateRangeError(startDate, endDate);
+
     useEffect(() => {
         if (!isTimeReady) return;
+        if (getDateRangeError(startDate, endDate)) return;
         fetchStats({ startDate, endDate, category: categoryFilter });
     }, [isTimeReady, startDate, endDate, categoryFilter, fetchStats]);
 
     const handleFilter = () => { 
-        if (!startDate || !endDate) { showToastMessage("Lütfen başlangıç ve bitiş tarihlerini seçiniz.", "error"); return; }
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        if (start > end) { showToastMessage("Başlangıç tarihi bitiş tarihinden sonra olamaz.", "error"); return; }
+        const rangeError = getDateRangeError(startDate, endDate);
+        if (rangeError) { showToastMessage(rangeError, "error"); return; }
         fetchStats({ startDate, endDate, category: categoryFilter }); 
     };
     
@@ -205,6 +206,10 @@ const Finance = () => {
     };
 
     const handleExportFinanceToExcel = () => {
+      if (dateRangeError) {
+        showToastMessage(dateRangeError, 'error');
+        return;
+      }
       const transactionRows = stats.transactions.map((t, index) => ([
         index + 1,
         t.type,
@@ -298,6 +303,11 @@ const Finance = () => {
                 </div>
             </div>
             
+            {dateRangeError && (
+                <div className="mb-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-4 py-2 text-sm text-yellow-200 no-print">
+                    {dateRangeError}
+                </div>
+            )}
             {loadError && (
                 <div className="mb-6 no-print">
                     <ErrorState message={loadError} onRetry={() => fetchStats({ startDate, endDate, category: categoryFilter })} />
@@ -442,7 +452,7 @@ const Finance = () => {
                     </div>
                 </div>
             )}
-            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><label className="block text-xs text-gray-400 mb-3">Kategori<select autoFocus className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select></label><label className="block text-xs text-gray-400 mb-3">Tutar (TL)<input type="number" min="0" step="0.01" placeholder="0.00" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/></label><label className="block text-xs text-gray-400 mb-4">Not (opsiyonel)<input type="text" placeholder="Örn: Benzin fişi" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/></label><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
+            {showExpenseModal && (<div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print"><div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96"><h3 className="text-xl font-bold text-white mb-4">Yeni Gider Ekle</h3><label className="block text-xs text-gray-400 mb-3">Kategori<select autoFocus className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.category} onChange={e=>setNewExpense({...newExpense, category:e.target.value})}><option value="Genel">Genel</option>{EXPENSE_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}</select></label><label className="block text-xs text-gray-400 mb-3">Tutar (TL)<input type="number" min="0" step="0.01" placeholder="0.00" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.amount} onChange={e=>setNewExpense({...newExpense, amount:e.target.value})}/></label><label className="block text-xs text-gray-400 mb-2">Not (opsiyonel)<input type="text" placeholder="Örn: Benzin fişi" className="mt-1 w-full bg-gray-700 text-white p-3 rounded outline-none" value={newExpense.title} onChange={e=>setNewExpense({...newExpense, title:e.target.value})}/></label><p className="text-xs text-gray-500 mb-3">Gider tarihi, kayıt anındaki sunucu tarihi olarak otomatik atanır.</p><div className="flex gap-2"><button onClick={handleAddExpense} disabled={isSubmitting} className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded font-bold">{isSubmitting ? 'Kaydediliyor...' : 'Kaydet'}</button><button onClick={()=>setShowExpenseModal(false)} className="flex-1 bg-gray-600 hover:bg-gray-500 text-white py-2 rounded">İptal</button></div></div></div>)}
         </div>
     );
 };

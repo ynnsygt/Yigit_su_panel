@@ -93,7 +93,7 @@ module.exports = ({ Customer, Order, Payment }) => {
 
                 const [hasOrders, hasPayments] = await Promise.all([
                     Order.exists({ customerId }),
-                    Payment.exists({ customerId })
+                    Payment.exists({ customerId, writtenOff: { $ne: true } })
                 ]);
                 if (hasOrders || hasPayments) {
                     return { status: 400, body: { error: 'Bu müşteriye ait sipariş veya ödeme kayıtları bulunduğu için silinemez.' } };

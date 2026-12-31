@@ -121,6 +121,27 @@ const parseBackupFile = (filePath) => {
     return { payload, verification: verifyBackupDocument(payload) };
 };
 
+const pruneBackupFiles = async (backupDir, { keep = 7, prefix = 'backup_' } = {}) => {
+    const keepCount = Number.isInteger(keep) && keep > 0 ? keep : 7;
+    let entries;
+    try {
+        entries = await fs.promises.readdir(backupDir);
+    } catch (error) {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    }
+    const matching = entries
+        .filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
+        .sort()
+        .reverse();
+    const removed = [];
+    for (const name of matching.slice(keepCount)) {
+        await fs.promises.unlink(path.join(backupDir, name));
+        removed.push(name);
+    }
+    return removed;
+};
+
 const restoreBackupData = async ({ payload, models, replace = false, dryRun = false, session = null }) => {
     const restored = {};
     const writeOptions = session ? { session } : {};
@@ -170,5 +191,6 @@ module.exports = {
     createBackupDocument,
     verifyBackupDocument,
     parseBackupFile,
+    pruneBackupFiles,
     restoreBackupData
 };

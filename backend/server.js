@@ -1,4 +1,5 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 process.env.TZ = process.env.TZ || 'Europe/Istanbul';
 
 const express = require('express');
@@ -6,7 +7,6 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
-const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
@@ -167,13 +167,39 @@ let shuttingDown = false;
 
 const runBackup = (label = 'Otomatik yedekleme') => {
     const backupScript = path.join(__dirname, 'backup-database.js');
+    const backupDir = getBackupDir();
+    const alertFile = path.join(backupDir, 'last_backup_alert.json');
     console.log(`💾 ${label} başlatılıyor...`);
     const child = spawn(process.execPath, [backupScript], { stdio: 'inherit' });
+    let completed = false;
+    const handleFailure = (code, error) => {
+        if (completed) return;
+        completed = true;
+        console.log(`⚠️ ${label} hata ile çıktı. Kod: ${code}`);
+        logger.error('backup_failed', {
+            label,
+            exitCode: code,
+            error: error?.message
+        });
+        fs.promises.mkdir(backupDir, { recursive: true })
+            .then(() => fs.promises.writeFile(alertFile, JSON.stringify({
+                timestamp: new Date().toISOString(),
+                label,
+                exitCode: code,
+                error: error?.message || null
+            }, null, 2)))
+            .catch(() => {});
+    };
+    child.on('error', (err) => handleFailure(-1, err));
     child.on('exit', (code) => {
         if (code === 0) {
+            if (completed) return;
+            completed = true;
             console.log(`✅ ${label} tamamlandı.`);
+            logger.info('backup_completed', { label });
+            fs.promises.rm(alertFile, { force: true }).catch(() => {});
         } else {
-            console.log(`⚠️ ${label} hata ile çıktı. Kod: ${code}`);
+            handleFailure(code);
         }
     });
     return child;

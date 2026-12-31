@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
-require('dotenv').config();
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 
 // Models
 const Product = require('./models/Product');
@@ -9,7 +9,12 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
-const { createBackupDocument, verifyBackupDocument, getBackupDir } = require('./utils/backupHelpers');
+const {
+    createBackupDocument,
+    verifyBackupDocument,
+    getBackupDir,
+    pruneBackupFiles
+} = require('./utils/backupHelpers');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
@@ -76,19 +81,20 @@ async function backupDatabase() {
         console.log(`\n💾 Yedekleme dosyası: ${backupFile}`);
         console.log(`📊 Dosya boyutu: ${fileSize} KB`);
 
-        const backups = (await fs.promises.readdir(backupDir))
-            .filter(f => f.startsWith('backup_') && f.endsWith('.json'))
-            .sort()
-            .reverse();
-
-        if (backups.length > 5) {
-            console.log(`\n🗑️  Eski yedeklemeler temizleniyor (5'ten fazla saklanmayacak)...`);
-            for (let i = 5; i < backups.length; i++) {
-                const oldFile = path.join(backupDir, backups[i]);
-                await fs.promises.unlink(oldFile);
-                console.log(`   ✓ Silindi: ${backups[i]}`);
+        const retention = Number(process.env.BACKUP_RETENTION) > 0
+            ? Number(process.env.BACKUP_RETENTION)
+            : 7;
+        const removedBackups = await pruneBackupFiles(backupDir, { keep: retention, prefix: 'backup_' });
+        if (removedBackups.length > 0) {
+            console.log(`\n🗑️  Eski yedeklemeler temizleniyor (${retention} yedek saklanacak)...`);
+            for (const name of removedBackups) {
+                console.log(`   ✓ Silindi: ${name}`);
             }
         }
+        await pruneBackupFiles(backupDir, {
+            keep: Math.min(retention, 3),
+            prefix: 'pre_restore_'
+        });
 
         console.log('\n✅ Yedekleme başarıyla tamamlandı!');
 

@@ -7,7 +7,8 @@ const {
     createBackupDocument,
     verifyBackupDocument,
     restoreBackupData,
-    hasBackupForLocalDate
+    hasBackupForLocalDate,
+    pruneBackupFiles
 } = require('../utils/backupHelpers');
 
 test('backup document includes checksum and verifies counts', () => {
@@ -120,4 +121,30 @@ test('restore backs up via replace upsert and supports dry-run', async () => {
     assert.equal(calls[0], 'deleteMany');
     assert.equal(calls[1].type, 'insertMany');
     assert.equal(calls[1].ops.length, 2);
+});
+
+test('pruneBackupFiles keeps newest files per prefix', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yigit-prune-'));
+    try {
+        for (const name of [
+            'backup_2026-01-01.json',
+            'backup_2026-01-02.json',
+            'backup_2026-01-03.json',
+            'pre_restore_2026-01-01.json',
+            'pre_restore_2026-01-02.json',
+            'unrelated.json'
+        ]) {
+            fs.writeFileSync(path.join(dir, name), '{}');
+        }
+
+        const removed = await pruneBackupFiles(dir, { keep: 2, prefix: 'backup_' });
+        assert.deepEqual(removed, ['backup_2026-01-01.json']);
+        assert.equal(fs.existsSync(path.join(dir, 'backup_2026-01-02.json')), true);
+        assert.equal(fs.existsSync(path.join(dir, 'pre_restore_2026-01-01.json')), true);
+
+        const missingRemoved = await pruneBackupFiles(path.join(dir, 'missing'), { keep: 2 });
+        assert.deepEqual(missingRemoved, []);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

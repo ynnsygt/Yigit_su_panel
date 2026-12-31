@@ -183,23 +183,27 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
                 orders,
                 products
             });
-            const productCosts = {};
+            const productCosts = new Map();
 
             productSales.forEach((sale) => {
-                if (!productCosts[sale.productName]) {
-                    productCosts[sale.productName] = {
+                const key = `${sale.productId || ''}::${sale.productName || 'Ürün'}`;
+                let entry = productCosts.get(key);
+                if (!entry) {
+                    entry = {
+                        productId: sale.productId || null,
                         productName: sale.productName,
                         quantity: 0,
                         cost: 0,
                         revenue: 0
                     };
+                    productCosts.set(key, entry);
                 }
-                productCosts[sale.productName].quantity += sale.totalQuantity;
-                productCosts[sale.productName].cost += sale.totalCost;
-                productCosts[sale.productName].revenue += sale.totalRevenue;
+                entry.quantity += sale.totalQuantity;
+                entry.cost += sale.totalCost;
+                entry.revenue += sale.totalRevenue;
             });
 
-            const costByProduct = Object.values(productCosts).map(p => {
+            const costByProduct = Array.from(productCosts.values()).map(p => {
                 const cost = roundMoney(p.cost);
                 const revenue = roundMoney(p.revenue);
                 const profit = roundMoney(revenue - cost);

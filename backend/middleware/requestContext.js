@@ -26,15 +26,20 @@ const requestContext = ({ log = logger, audit = logger } = {}) => (req, res, nex
         const logMethod = res.statusCode >= 500 ? 'error' : (res.statusCode >= 400 ? 'warn' : 'info');
         log[logMethod]('http_request', meta);
 
-        if (MUTATING_METHODS.has(req.method) && res.statusCode < 400) {
+        if (MUTATING_METHODS.has(req.method)) {
             const routePath = req.route?.path || req.path;
             audit.audit(`${req.method} ${req.baseUrl || ''}${routePath}`, {
                 requestId,
                 method: req.method,
                 path: req.originalUrl,
+                routePath: `${req.baseUrl || ''}${routePath}`,
                 statusCode: res.statusCode,
+                success: res.statusCode < 400,
                 durationMs,
-                params: req.params
+                ip: req.ip,
+                params: req.params,
+                queryKeys: Object.keys(req.query || {}),
+                bodyFields: req.body && typeof req.body === 'object' ? Object.keys(req.body) : []
             });
         }
     });

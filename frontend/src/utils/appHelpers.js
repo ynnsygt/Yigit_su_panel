@@ -12,6 +12,13 @@ export const validateAmount = (value, min = 0) => {
   return !isNaN(num) && num > min;
 };
 
+export const validateNonNegativeAmount = (value) => {
+  if (typeof value === 'string' && value.trim() === '') return false;
+  if (value === null || value === undefined) return false;
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0;
+};
+
 export const roundMoney = (value) => {
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
@@ -54,6 +61,54 @@ export const getServerDayRange = (startDate, endDate, timezoneOffsetMinutes) => 
   const endStart = parseServerDate(endDate, timezoneOffsetMinutes);
   const end = endStart ? new Date(endStart.getTime() + 24 * 60 * 60 * 1000 - 1) : null;
   return { start, end };
+};
+
+const resolveTimezoneOffset = (epochMs, timezoneOffsetMinutes) => {
+  if (typeof timezoneOffsetMinutes === 'number' && Number.isFinite(timezoneOffsetMinutes)) {
+    return timezoneOffsetMinutes;
+  }
+  return new Date(epochMs).getTimezoneOffset();
+};
+
+export const getDateStringForOffset = (epochMs, timezoneOffsetMinutes) => {
+  const offset = resolveTimezoneOffset(epochMs, timezoneOffsetMinutes);
+  const serverLocal = new Date(epochMs - offset * 60 * 1000);
+  const year = serverLocal.getUTCFullYear();
+  const month = String(serverLocal.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(serverLocal.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+export const getMsUntilNextMidnightForOffset = (epochMs, timezoneOffsetMinutes) => {
+  const offset = resolveTimezoneOffset(epochMs, timezoneOffsetMinutes);
+  const serverLocal = new Date(epochMs - offset * 60 * 1000);
+  const nextLocalMidnightAsUtc = Date.UTC(
+    serverLocal.getUTCFullYear(),
+    serverLocal.getUTCMonth(),
+    serverLocal.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const nextMidnightEpochMs = nextLocalMidnightAsUtc + offset * 60 * 1000;
+  return Math.max(nextMidnightEpochMs - epochMs, 0);
+};
+
+export const isValidDateString = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = parseLocalDate(value);
+  return Boolean(date) && !Number.isNaN(date.getTime()) && getLocalDateString(date) === value;
+};
+
+export const getDateRangeError = (startDate, endDate) => {
+  const hasStart = Boolean(startDate);
+  const hasEnd = Boolean(endDate);
+  if (!hasStart && !hasEnd) return 'Başlangıç ve bitiş tarihi seçmelisiniz.';
+  if (!hasStart || !hasEnd) return 'Başlangıç ve bitiş tarihi birlikte seçilmelidir.';
+  if (!isValidDateString(startDate) || !isValidDateString(endDate)) return 'Geçersiz tarih aralığı.';
+  if (startDate > endDate) return 'Başlangıç tarihi bitiş tarihinden sonra olamaz.';
+  return '';
 };
 
 export const searchItems = (items, searchTerm, searchFields = ['name']) => {
