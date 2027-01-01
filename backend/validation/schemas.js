@@ -4,11 +4,14 @@ const { normalizePaymentMethod, PAYMENT_METHODS, COLLECTION_PAYMENT_METHODS } = 
 const objectId = (label) => z.string({ error: `Geçersiz ${label}` })
     .regex(/^[0-9a-fA-F]{24}$/, `Geçersiz ${label}`);
 
-const requiredString = (label) => z.string({ error: `${label} zorunludur` })
+const requiredString = (label, max = 200) => z.string({ error: `${label} zorunludur` })
     .trim()
-    .min(1, `${label} zorunludur`);
+    .min(1, `${label} zorunludur`)
+    .max(max, `${label} en fazla ${max} karakter olabilir`);
 
-const optionalString = (label) => z.string({ error: `${label} metin olmalıdır` }).optional();
+const optionalString = (label, max = 1000) => z.string({ error: `${label} metin olmalıdır` })
+    .max(max, `${label} en fazla ${max} karakter olabilir`)
+    .optional();
 
 const positiveNumber = (label) => z.coerce.number({ error: `${label} pozitif bir sayı olmalıdır` })
     .finite(`${label} pozitif bir sayı olmalıdır`)
@@ -46,112 +49,119 @@ const dateString = (label = 'tarih') => z.string({ error: `Geçersiz ${label}` }
 
 const orderItem = z.object({
     productId: objectId('ürün kimliği'),
-    productName: z.string().optional(),
-    quantity: positiveInteger('Adet'),
-    price: nonNegativeNumber('Birim fiyat')
-}).passthrough();
+    productName: z.string({ error: 'Ürün adı metin olmalıdır' })
+        .max(200, 'Ürün adı en fazla 200 karakter olabilir')
+        .optional(),
+    quantity: positiveInteger('Adet').max(1000000, 'Adet çok büyük'),
+    price: nonNegativeNumber('Birim fiyat').max(1000000000, 'Birim fiyat çok büyük')
+});
 
 const orderCreate = z.object({
     customerName: optionalString('Müşteri adı'),
     customerId: objectId('müşteri kimliği'),
-    items: z.array(orderItem).optional(),
-    totalAmount: nonNegativeNumber('Toplam tutar').optional(),
+    items: z.array(orderItem).max(200, 'Bir sipariş en fazla 200 kalem içerebilir').optional(),
+    totalAmount: nonNegativeNumber('Toplam tutar').max(100000000000, 'Toplam tutar çok büyük').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    note: optionalString('Not')
-}).passthrough();
+    note: optionalString('Not'),
+    date: dateString('tarih').optional()
+});
 
 const orderUpdate = z.object({
     customerName: requiredString('Müşteri adı').optional(),
     customerId: objectId('müşteri kimliği').optional(),
-    items: z.array(orderItem).optional(),
-    totalAmount: nonNegativeNumber('Toplam tutar').optional(),
+    items: z.array(orderItem).max(200, 'Bir sipariş en fazla 200 kalem içerebilir').optional(),
+    totalAmount: nonNegativeNumber('Toplam tutar').max(100000000000, 'Toplam tutar çok büyük').optional(),
     paymentMethod: z.union([z.literal('-'), paymentMethod()]).optional(),
-    note: optionalString('Not')
-}).passthrough();
+    note: optionalString('Not'),
+    date: dateString('tarih').optional()
+});
 
 const orderStatusUpdate = z.object({
     status: z.enum(['Hazırlanıyor', 'Teslim Edildi'], {
         error: 'Geçersiz sipariş durumu'
     }).optional(),
     paymentMethod: paymentMethod().optional(),
-    note: optionalString('Not')
-}).passthrough();
+    note: optionalString('Not'),
+    date: dateString('tarih').optional()
+});
 
 const paymentCreate = z.object({
     customerId: objectId('müşteri kimliği'),
-    amount: positiveNumber('Tahsilat tutarı'),
+    amount: positiveNumber('Tahsilat tutarı').max(100000000000, 'Tahsilat tutarı çok büyük'),
     method: collectionPaymentMethod().optional(),
     orderId: z.union([objectId('sipariş kimliği'), z.literal(''), z.null()]).optional(),
     date: dateString('tarih').optional()
-}).passthrough();
+});
 
 const paymentUpdate = z.object({
-    amount: positiveNumber('Tahsilat tutarı').optional(),
+    amount: positiveNumber('Tahsilat tutarı').max(100000000000, 'Tahsilat tutarı çok büyük').optional(),
     method: collectionPaymentMethod().optional(),
     date: dateString('tarih').optional()
-}).passthrough();
+});
 
 const customerCreate = z.object({
     name: requiredString('Müşteri adı'),
-    phone: requiredString('Telefon'),
-    address: optionalString('Adres'),
+    phone: requiredString('Telefon', 40),
+    address: optionalString('Adres', 500),
     note: optionalString('Not')
-}).passthrough();
+});
 
 const customerUpdate = z.object({
     name: requiredString('Müşteri adı').optional(),
-    phone: requiredString('Telefon').optional(),
-    address: optionalString('Adres'),
+    phone: requiredString('Telefon', 40).optional(),
+    address: optionalString('Adres', 500),
     note: optionalString('Not')
-}).passthrough();
+});
 
 const productCreate = z.object({
     name: requiredString('Ürün adı'),
-    category: optionalString('Kategori'),
+    category: optionalString('Kategori', 100),
     unitPrice: nonNegativeNumber('Birim fiyat').optional(),
     salePrice: positiveNumber('Satış fiyatı'),
     stock: nonNegativeInteger('Stok').optional()
-}).passthrough();
+});
 
 const productUpdate = z.object({
     name: requiredString('Ürün adı').optional(),
-    category: optionalString('Kategori'),
+    category: optionalString('Kategori', 100),
     unitPrice: nonNegativeNumber('Birim fiyat').optional(),
     salePrice: positiveNumber('Satış fiyatı').optional(),
     stock: nonNegativeInteger('Stok').optional()
-}).passthrough();
+});
 
 const wasteCreate = z.object({
     productId: objectId('ürün kimliği'),
-    quantity: positiveInteger('Zayi adedi'),
-    reason: optionalString('Sebep')
-}).passthrough();
+    quantity: positiveInteger('Zayi adedi').max(1000000, 'Zayi adedi çok büyük'),
+    reason: optionalString('Sebep', 500)
+});
 
 const expenseCreate = z.object({
-    title: optionalString('Gider notu'),
-    amount: positiveNumber('Gider tutarı'),
-    category: optionalString('Kategori')
-}).passthrough();
+    title: optionalString('Gider notu', 500),
+    amount: positiveNumber('Gider tutarı').max(100000000000, 'Gider tutarı çok büyük'),
+    category: optionalString('Kategori', 100),
+    date: dateString('tarih').optional()
+});
 
 const expenseUpdate = z.object({
-    title: requiredString('Gider açıklaması').optional(),
-    amount: positiveNumber('Gider tutarı').optional(),
-    category: optionalString('Kategori')
-}).passthrough();
+    title: requiredString('Gider açıklaması', 500).optional(),
+    amount: positiveNumber('Gider tutarı').max(100000000000, 'Gider tutarı çok büyük').optional(),
+    category: optionalString('Kategori', 100),
+    date: dateString('tarih').optional()
+});
 
 const manualDebtCreate = z.object({
     customerId: objectId('müşteri kimliği'),
     customerName: requiredString('Müşteri adı'),
-    amount: positiveNumber('Borç tutarı'),
+    amount: positiveNumber('Borç tutarı').max(100000000000, 'Borç tutarı çok büyük'),
     date: dateString('tarih').optional(),
     description: optionalString('Açıklama')
-}).passthrough();
+});
 
 const manualDebtUpdate = z.object({
-    amount: positiveNumber('Borç tutarı').optional(),
+    amount: positiveNumber('Borç tutarı').max(100000000000, 'Borç tutarı çok büyük').optional(),
     description: optionalString('Açıklama'),
     date: z.union([dateString('tarih'), z.literal(''), z.null()]).optional()
-}).passthrough();
+});
 
 module.exports = {
     orderCreate,

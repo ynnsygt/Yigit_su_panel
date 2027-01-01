@@ -42,7 +42,7 @@ const withServer = async (mountPath, router, run) => {
   }
 };
 
-test('expense routes validate date queries and ignore user-supplied create/update dates', async () => {
+test('expense routes validate date queries and persist valid create/update dates', async () => {
   const filters = [];
   const saved = [];
   const updates = [];
@@ -56,6 +56,7 @@ test('expense routes validate date queries and ignore user-supplied create/updat
     return this;
   };
   Expense.find = (filter) => makeQuery([], () => filters.push(filter));
+  Expense.findById = async (id) => ({ _id: id, title: 'Kira', amount: 500, category: 'Kira' });
   Expense.findByIdAndUpdate = async (id, update) => {
     updates.push(update);
     return { ...update, _id: id };
@@ -76,7 +77,6 @@ test('expense routes validate date queries and ignore user-supplied create/updat
     assert.equal(filters[0].date.$gte.getDate(), 1);
     assert.equal(filters[0].date.$lte.getDate(), 31);
 
-    const beforeCreate = Date.now();
     const createRes = await fetch(`${baseUrl}/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -85,8 +85,18 @@ test('expense routes validate date queries and ignore user-supplied create/updat
     assert.equal(createRes.status, 201);
     assert.equal(saved.length, 1);
     assert.ok(saved[0].date instanceof Date);
-    assert.ok(saved[0].date.getTime() >= beforeCreate);
-    assert.ok(saved[0].date.getTime() <= Date.now());
+    assert.equal(saved[0].date.getFullYear(), 2026);
+    assert.equal(saved[0].date.getMonth(), 0);
+    assert.equal(saved[0].date.getDate(), 15);
+
+    const futureCreateRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Gelecek', amount: 10, category: 'Genel', date: '2999-01-01' })
+    });
+    assert.equal(futureCreateRes.status, 400);
+    assert.match((await futureCreateRes.json()).error, /gelecekte olamaz/);
+    assert.equal(saved.length, 1);
 
     const optionalNoteRes = await fetch(`${baseUrl}/`, {
       method: 'POST',
@@ -104,7 +114,9 @@ test('expense routes validate date queries and ignore user-supplied create/updat
     });
     assert.equal(updateRes.status, 200);
     assert.equal(updates.length, 1);
-    assert.equal(updates[0].date, undefined);
+    assert.equal(updates[0].date.getFullYear(), 2026);
+    assert.equal(updates[0].date.getMonth(), 1);
+    assert.equal(updates[0].date.getDate(), 20);
   });
 });
 

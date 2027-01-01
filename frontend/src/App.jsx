@@ -16,7 +16,7 @@ function App() {
     <Router>
       <div className="flex bg-gray-900 min-h-screen font-sans">
         <Sidebar />
-        <main className="flex-1">
+        <main className="flex-1 min-w-0 md:ml-64 pt-16 md:pt-0 print:ml-0 print:pt-0">
           <ErrorBoundary>
             <Suspense fallback={<LoadingSpinner />}>
               <Routes>
@@ -27,7 +27,7 @@ function App() {
                 <Route path="/finance" element={<Finance />} />
                 <Route path="/debts" element={<Debts />} />
                 <Route path="/reports" element={<Reports />} />
-                <Route path="*" element={<div className="ml-64 p-10 text-xl text-gray-300">Sayfa bulunamadı.</div>} />
+                <Route path="*" element={<div className="p-10 text-xl text-gray-300">Sayfa bulunamadı.</div>} />
               </Routes>
             </Suspense>
           </ErrorBoundary>

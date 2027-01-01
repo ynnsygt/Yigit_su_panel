@@ -4,18 +4,15 @@ const {
     isDeliveredOrder,
     isDebtOrder,
     filterDebtOrders,
-    calculateCustomerDebts
+    isManualDebtOrder,
+    calculateCustomerDebts,
+    loadDebtSummary
 } = require('./debtHelpers');
 
 const toNumber = (value) => {
     const num = Number(value);
     return Number.isFinite(num) ? num : 0;
 };
-
-const isManualDebtOrder = (order) => Boolean(order)
-    && Array.isArray(order.items)
-    && order.items.length === 0
-    && normalizePaymentMethod(order.paymentMethod) === 'Borç';
 
 const buildProductCostMap = (products = []) => {
     const map = {};
@@ -43,10 +40,14 @@ const calculateFinanceStats = ({
     expenses = [],
     products = [],
     debtOrders,
-    debtPayments
+    debtPayments,
+    debtSummary
 } = {}) => {
     const deliveredOrders = (orders || []).filter(isDeliveredOrder);
-    const activePayments = (payments || []).filter((payment) => payment && !payment.writtenOff);
+    const activePayments = (payments || []).filter((payment) => (
+        payment && !payment.writtenOff && payment.isDeleted !== true
+    ));
+    const activeExpenses = (expenses || []).filter((expense) => expense && expense.isDeleted !== true);
     const productCostMap = buildProductCostMap(products);
 
     let directSales = 0;
@@ -59,19 +60,29 @@ const calculateFinanceStats = ({
     );
 
     const allDebtOrders = Array.isArray(debtOrders) ? debtOrders : filterDebtOrders(orders);
-    const manualDebtTotals = {};
-    const totalDebtTotals = {};
+    const manualDebtTotals = debtSummary?.manualDebtTotals ? { ...debtSummary.manualDebtTotals } : {};
+    const totalDebtTotals = debtSummary?.totalDebtTotals ? { ...debtSummary.totalDebtTotals } : {};
+    const manualDebtOrderIds = new Set(
+        Array.isArray(debtSummary?.manualDebtOrderIds)
+            ? debtSummary.manualDebtOrderIds.map(String)
+            : []
+    );
 
-    (allDebtOrders || []).forEach((order) => {
-        if (!isDebtOrder(order)) return;
-        if (order.customerId === undefined || order.customerId === null) return;
-        const id = String(order.customerId);
-        const amount = toNumber(order.totalAmount);
-        totalDebtTotals[id] = (totalDebtTotals[id] || 0) + amount;
-        if (isManualDebtOrder(order)) {
-            manualDebtTotals[id] = (manualDebtTotals[id] || 0) + amount;
-        }
-    });
+    if (!debtSummary) {
+        (allDebtOrders || []).forEach((order) => {
+            if (!isDebtOrder(order)) return;
+            if (isManualDebtOrder(order) && order._id) {
+                manualDebtOrderIds.add(String(order._id));
+            }
+            if (order.customerId === undefined || order.customerId === null) return;
+            const id = String(order.customerId);
+            const amount = toNumber(order.totalAmount);
+            totalDebtTotals[id] = (totalDebtTotals[id] || 0) + amount;
+            if (isManualDebtOrder(order)) {
+                manualDebtTotals[id] = (manualDebtTotals[id] || 0) + amount;
+            }
+        });
+    }
 
     deliveredOrders.forEach((order) => {
         if (isManualDebtOrder(order)) return;
@@ -105,12 +116,27 @@ const calculateFinanceStats = ({
             paymentMethodTotals[method] += amount;
         }
         if (method !== 'Borç') {
-            const id = payment.customerId === undefined || payment.customerId === null
-                ? null
-                : String(payment.customerId);
-            if (id && totalDebtTotals[id] > 0) {
-                const manualShare = (manualDebtTotals[id] || 0) / totalDebtTotals[id];
-                manualDebtCollections += amount * manualShare;
+            if (Array.isArray(payment.allocations) && payment.allocations.length > 0) {
+                const manualAllocated = payment.allocations.reduce((sum, allocation) => {
+                    const orderId = allocation?.orderId;
+                    if (orderId === undefined || orderId === null) return sum;
+                    return manualDebtOrderIds.has(String(orderId))
+                        ? sum + toNumber(allocation.amount)
+                        : sum;
+                }, 0);
+                manualDebtCollections += manualAllocated;
+            } else if (payment.orderId) {
+                if (manualDebtOrderIds.has(String(payment.orderId))) {
+                    manualDebtCollections += amount;
+                }
+            } else {
+                const id = payment.customerId === undefined || payment.customerId === null
+                    ? null
+                    : String(payment.customerId);
+                if (id && totalDebtTotals[id] > 0) {
+                    const manualShare = (manualDebtTotals[id] || 0) / totalDebtTotals[id];
+                    manualDebtCollections += amount * manualShare;
+                }
             }
         }
     });
@@ -119,17 +145,18 @@ const calculateFinanceStats = ({
     const grossSales = orderRevenue;
     const totalSales = grossSales;
     const cashInflow = directSales + collections;
-    const totalExpense = (expenses || []).reduce((acc, expense) => acc + toNumber(expense.amount), 0);
+    const totalExpense = activeExpenses.reduce((acc, expense) => acc + toNumber(expense.amount), 0);
     const totalCost = orderCost;
     const totalQuantity = orderQuantity;
     const unitCost = totalQuantity > 0 ? totalCost / totalQuantity : 0;
     const grossProfit = grossSales - totalCost;
-    const netProfit = grossProfit - totalExpense + manualDebtCollections;
+    const netProfit = grossProfit - totalExpense;
     const currentCash = cashInflow - totalExpense;
 
     const debtSourceOrders = debtOrders !== undefined ? debtOrders : orders;
     const debtSourcePayments = debtPayments !== undefined ? debtPayments : payments;
-    const debtsByCustomer = calculateCustomerDebts(debtSourceOrders, debtSourcePayments);
+    const debtsByCustomer = debtSummary?.debtsByCustomer
+        || calculateCustomerDebts(debtSourceOrders, debtSourcePayments);
     const totalOutstandingDebt = Object.values(debtsByCustomer).reduce((sum, entry) => sum + entry.remaining, 0);
     const roundedPaymentMethodTotals = Object.fromEntries(
         Object.entries(paymentMethodTotals).map(([method, amount]) => [method, roundMoney(amount)])
@@ -161,5 +188,6 @@ module.exports = {
     buildProductCostMap,
     resolveUnitCost,
     calculateCustomerDebts,
+    loadDebtSummary,
     calculateFinanceStats
 };

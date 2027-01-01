@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Plus, Search, FileDown } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
@@ -14,6 +14,7 @@ import { API_URL } from '../config';
 const Customers = () => {
   const [customers, setCustomers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [searchTerm, setSearchTerm] = useState("");
@@ -56,20 +57,26 @@ const Customers = () => {
   };
 
   const nextCustomersRequest = useLatestRequest();
+  const hasLoadedRef = useRef(false);
   const fetchCustomers = useCallback(async () => { 
     const isLatest = nextCustomersRequest();
-    setIsLoading(true); 
+    if (!hasLoadedRef.current) setIsLoading(true);
+    else setIsFetching(true);
     setLoadError('');
     try { 
       const res = await axios.get(`${API_URL}/api/customers`); 
       if (!isLatest()) return;
-      setCustomers(res.data); 
+      setCustomers(res.data);
+      hasLoadedRef.current = true;
     } catch (error) { 
       if (!isLatest()) return;
       console.error('Müşteri yükleme hatası:', error);
       setLoadError(getApiErrorMessage(error, 'Müşteriler yüklenemedi'));
     } finally { 
-      if (isLatest()) setIsLoading(false); 
+      if (isLatest()) {
+        setIsLoading(false);
+        setIsFetching(false);
+      }
     } 
   }, [nextCustomersRequest]);
   useEffect(() => { fetchCustomers(); }, [fetchCustomers]);
@@ -127,21 +134,21 @@ const Customers = () => {
   };
   
   const filteredCustomers = useMemo(() => 
-    searchItems(customers, searchTerm, ['name', 'phone']).sort((a, b) => 
-      a.name.localeCompare(b.name, 'tr')
+    [...searchItems(customers, searchTerm, ['name', 'phone'])].sort((a, b) => 
+      a.name.localeCompare(b.name, 'tr-TR')
     ), 
     [customers, searchTerm]
   );
 
-  if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
+  if (isLoading && !hasLoadedRef.current) return <div className="bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
   return (
-    <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
+    <div className="p-4 md:p-8 min-h-screen bg-gray-900 text-white print:p-0 print:bg-white print:text-black">
       {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
       <PrintHeader title="MÜŞTERİ İLETİŞİM LİSTESİ" />
       <ConfirmationModal isOpen={deleteModal.show} message="Bu müşteriyi silmek istediğinize emin misiniz?" onConfirm={() => confirmDelete(handleDeleteCustomer)} onCancel={cancelDelete}/>
       <div className="flex justify-between items-center mb-6 no-print">
-        <div><h1 className="text-3xl font-bold">Müşteriler</h1></div>
+        <div className="flex items-center gap-3"><h1 className="text-3xl font-bold">Müşteriler</h1>{isFetching && <span className="text-xs text-gray-400">Yükleniyor...</span>}</div>
         <div className="flex gap-2">
             <button onClick={handleExportCustomersToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium"><FileDown size={20}/> Excel İndir</button>
             <button onClick={() => setShowForm(!showForm)} disabled={isSubmitting} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg flex items-center gap-2 shadow-lg"><Plus size={20} /> Müşteri Ekle</button>
@@ -170,7 +177,7 @@ const Customers = () => {
         </div>
       )}
 
-      <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-hidden print:bg-white print:border-none print:shadow-none">
+      <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-x-auto print:bg-white print:border-none print:shadow-none">
         <table className="w-full text-left border-collapse print:border print:border-black">
             <thead>
                 <tr className="bg-gray-900 text-gray-400 text-sm uppercase print:bg-gray-200 print:text-black print:border-b print:border-black">

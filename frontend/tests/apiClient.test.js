@@ -32,6 +32,23 @@ test('idempotency interceptor adds a key to mutation requests only', async () =>
   assert.equal(new Set(seenKeys.slice(1)).size, 3);
 });
 
+test('applies default timeout when axios leaves it at zero or unset', async () => {
+  const seenTimeouts = [];
+  const instance = axios.create({
+    adapter: async (config) => {
+      seenTimeouts.push(config.timeout);
+      return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+    }
+  });
+  attachIdempotencyInterceptors(instance, { retryDelayMs: 0 });
+
+  await instance.get('/items');
+  await instance.get('/items', { timeout: 2500 });
+
+  assert.equal(seenTimeouts[0], 15000);
+  assert.equal(seenTimeouts[1], 2500);
+});
+
 test('retries retryable mutation failures with the same idempotency key', async () => {
   const seenKeys = [];
   let attempts = 0;

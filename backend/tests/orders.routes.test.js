@@ -87,7 +87,7 @@ test('GET /api/orders applies server date filters and pagination', async () => {
     assert.equal(query.date.$lte.getDate(), 31);
     assert.equal(query.date.$lte.getHours(), 23);
     assert.deepEqual(harness.calls.countFilters[0], query);
-    assert.deepEqual(harness.calls.sorts[0], { date: -1 });
+    assert.deepEqual(harness.calls.sorts[0], { date: -1, createdAt: -1 });
     assert.deepEqual(harness.calls.skips, [0]);
     assert.deepEqual(harness.calls.limits, [1]);
   } finally {

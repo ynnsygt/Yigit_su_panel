@@ -38,6 +38,86 @@ const hasBackupForLocalDate = (backupDir = getBackupDir(), date = new Date()) =>
         });
 };
 
+const hasBackupForLocalDateAsync = async (backupDir = getBackupDir(), date = new Date()) => {
+    const targetDate = getLocalDateString(date);
+    let entries;
+    try {
+        entries = await fs.promises.readdir(backupDir);
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+
+    const candidates = entries
+        .filter((name) => name.startsWith('backup_') && name.endsWith('.json'))
+        .sort()
+        .reverse();
+
+    for (const name of candidates) {
+        const filePath = path.join(backupDir, name);
+        try {
+            const payload = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
+            const timestamp = payload?.timestamp ? new Date(payload.timestamp) : null;
+            if (timestamp && !Number.isNaN(timestamp.getTime())) {
+                if (getLocalDateString(timestamp) === targetDate) return true;
+                continue;
+            }
+            const stat = await fs.promises.stat(filePath);
+            if (getLocalDateString(stat.mtime) === targetDate) return true;
+        } catch {
+            // Bozuk veya okunamayan yedek dosyasını atla
+        }
+    }
+    return false;
+};
+
+const BACKUP_LOCK_STALE_MS = 15 * 60 * 1000;
+
+const acquireBackupLock = async (backupDir = getBackupDir(), { staleMs = BACKUP_LOCK_STALE_MS } = {}) => {
+    const lockFile = path.join(backupDir, 'backup.lock');
+    const tryOpen = async () => {
+        try {
+            const handle = await fs.promises.open(lockFile, 'wx');
+            await handle.writeFile(JSON.stringify({
+                pid: process.pid,
+                startedAt: new Date().toISOString()
+            }));
+            return handle;
+        } catch (error) {
+            if (error.code === 'EEXIST') return null;
+            throw error;
+        }
+    };
+
+    let handle = await tryOpen();
+    if (!handle) {
+        let isStale = false;
+        try {
+            const stat = await fs.promises.stat(lockFile);
+            isStale = Date.now() - stat.mtimeMs > staleMs;
+        } catch (error) {
+            if (error.code === 'ENOENT') return acquireBackupLock(backupDir, { staleMs });
+            throw error;
+        }
+        if (!isStale) return null;
+        await fs.promises.unlink(lockFile).catch(() => {});
+        handle = await tryOpen();
+        if (!handle) return null;
+    }
+
+    return {
+        lockFile,
+        async release() {
+            try {
+                await handle.close();
+            } catch {
+                // kapanmış handle
+            }
+            await fs.promises.unlink(lockFile).catch(() => {});
+        }
+    };
+};
+
 const computeCollectionsChecksum = (collections) => crypto
     .createHash('sha256')
     .update(JSON.stringify(collections))
@@ -187,6 +267,8 @@ module.exports = {
     DEFAULT_BACKUP_DIR,
     getBackupDir,
     hasBackupForLocalDate,
+    hasBackupForLocalDateAsync,
+    acquireBackupLock,
     computeCollectionsChecksum,
     createBackupDocument,
     verifyBackupDocument,

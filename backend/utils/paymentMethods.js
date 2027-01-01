@@ -47,8 +47,12 @@ const calculatePaymentTotals = ({
         const method = normalizePaymentMethod(order?.paymentMethod);
         if (!PAYMENT_METHODS.includes(method)) return;
         const isManualDebtOrder = method === 'Borç'
-            && Array.isArray(order?.items)
-            && order.items.length === 0;
+            && (
+                order?.isManualDebt === true
+                || (order?.isManualDebt === undefined
+                    && Array.isArray(order?.items)
+                    && order.items.length === 0)
+            );
         if (isManualDebtOrder) return;
         totals[method] += Number(order?.totalAmount) || 0;
     });

@@ -10,8 +10,9 @@ const { rateLimit } = require('express-rate-limit');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { getLocalDateString, getMsUntilTime } = require('./utils/dateHelpers');
-const { getBackupDir, hasBackupForLocalDate } = require('./utils/backupHelpers');
+const { getBackupDir, hasBackupForLocalDateAsync } = require('./utils/backupHelpers');
 const { idempotency, createMongoStore } = require('./middleware/idempotency');
+const { assertTransactionSupport } = require('./utils/transaction');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandlers');
 const { requestContext } = require('./middleware/requestContext');
 const { apiKeyAuth } = require('./middleware/apiKeyAuth');
@@ -19,6 +20,17 @@ const { logger } = require('./utils/logger');
 const IdempotencyKey = require('./models/IdempotencyKey');
 
 const app = express();
+if (process.env.TRUST_PROXY) {
+    const rawTrustProxy = process.env.TRUST_PROXY.trim();
+    const trustProxy = /^\d+$/.test(rawTrustProxy)
+        ? Number(rawTrustProxy)
+        : rawTrustProxy === 'true'
+            ? true
+            : rawTrustProxy === 'false'
+                ? false
+                : rawTrustProxy;
+    app.set('trust proxy', trustProxy);
+}
 app.use(requestContext());
 app.use(helmet());
 
@@ -48,6 +60,7 @@ const limiter = rateLimit({
     max: 500,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.originalUrl.split('?')[0] === '/api/health',
     message: { error: 'Çok fazla istek gönderildi, lütfen daha sonra tekrar deneyin.', code: 'RATE_LIMIT_EXCEEDED' }
 });
 app.use('/api/', limiter);
@@ -59,11 +72,23 @@ app.use('/api', apiKeyAuth({
 app.use(express.json({ limit: '1mb' }));
 app.use(idempotency({ store: createMongoStore({ model: IdempotencyKey }) }));
 
+const ERROR_CODES_BY_STATUS = {
+    400: 'BAD_REQUEST',
+    401: 'UNAUTHORIZED',
+    403: 'FORBIDDEN',
+    404: 'NOT_FOUND',
+    409: 'CONFLICT',
+    422: 'VALIDATION_ERROR',
+    429: 'RATE_LIMIT_EXCEEDED'
+};
+
 app.use((req, res, next) => {
     const originalJson = res.json.bind(res);
     res.json = (body) => {
         if (body && body.error && !body.code) {
-            const defaultCode = res.statusCode >= 500 ? 'SERVER_ERROR' : 'BAD_REQUEST';
+            const defaultCode = res.statusCode >= 500
+                ? 'SERVER_ERROR'
+                : (ERROR_CODES_BY_STATUS[res.statusCode] || 'BAD_REQUEST');
             return originalJson({ ...body, code: defaultCode });
         }
         return originalJson(body);
@@ -108,13 +133,15 @@ const Customer = require('./models/Customer');
 const Order = require('./models/Order');
 const Payment = require('./models/Payment');
 const Expense = require('./models/Expense');
+const StockMovement = require('./models/StockMovement');
+const ChangeLog = require('./models/ChangeLog');
 
-const productsRoutes = require('./routes/products')({ Product, Expense, Order });
-const customersRoutes = require('./routes/customers')({ Customer, Order, Payment });
-const ordersRoutes = require('./routes/orders')({ Order, Product, Customer, Payment });
-const paymentsRoutes = require('./routes/payments')({ Payment, Order, Customer });
-const expensesRoutes = require('./routes/expenses')({ Expense });
-const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, Expense });
+const productsRoutes = require('./routes/products')({ Product, Expense, Order, StockMovement, ChangeLog });
+const customersRoutes = require('./routes/customers')({ Customer, Order, Payment, ChangeLog });
+const ordersRoutes = require('./routes/orders')({ Order, Product, Customer, Payment, StockMovement, ChangeLog });
+const paymentsRoutes = require('./routes/payments')({ Payment, Order, Customer, ChangeLog });
+const expensesRoutes = require('./routes/expenses')({ Expense, Payment, ChangeLog });
+const debtsRoutes = require('./routes/debts')({ Order, Payment, Customer, Expense, Product, StockMovement, ChangeLog });
 const reportsRoutes = require('./routes/reports')({ Order, Product, Payment, Expense });
 const financeRoutes = require('./routes/finance')({ Order, Payment, Expense, Product });
 
@@ -164,8 +191,14 @@ app.use(errorHandler);
 let backupTimer = null;
 let server = null;
 let shuttingDown = false;
+let backupInProgress = false;
 
 const runBackup = (label = 'Otomatik yedekleme') => {
+    if (backupInProgress) {
+        console.log(`ℹ️ ${label} atlanıyor; başka bir yedekleme sürüyor.`);
+        return null;
+    }
+    backupInProgress = true;
     const backupScript = path.join(__dirname, 'backup-database.js');
     const backupDir = getBackupDir();
     const alertFile = path.join(backupDir, 'last_backup_alert.json');
@@ -175,6 +208,7 @@ const runBackup = (label = 'Otomatik yedekleme') => {
     const handleFailure = (code, error) => {
         if (completed) return;
         completed = true;
+        backupInProgress = false;
         console.log(`⚠️ ${label} hata ile çıktı. Kod: ${code}`);
         logger.error('backup_failed', {
             label,
@@ -195,6 +229,7 @@ const runBackup = (label = 'Otomatik yedekleme') => {
         if (code === 0) {
             if (completed) return;
             completed = true;
+            backupInProgress = false;
             console.log(`✅ ${label} tamamlandı.`);
             logger.info('backup_completed', { label });
             fs.promises.rm(alertFile, { force: true }).catch(() => {});
@@ -205,8 +240,8 @@ const runBackup = (label = 'Otomatik yedekleme') => {
     return child;
 };
 
-const runAutomaticBackup = (label) => {
-    if (hasBackupForLocalDate(getBackupDir())) {
+const runAutomaticBackup = async (label) => {
+    if (await hasBackupForLocalDateAsync(getBackupDir())) {
         console.log(`ℹ️ Bugün için yedek zaten alınmış, ${label} atlanıyor.`);
         return null;
     }
@@ -264,6 +299,7 @@ const startServer = async () => {
         logger.warn('api_key_missing_dev', { message: 'API_KEY tanımlı değil; geliştirme ortamında API koruması devre dışı.' });
     }
     await connectDatabase();
+    await assertTransactionSupport(mongoose.connection);
     const isBackupWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
     if (isBackupWorker) {
         if (String(process.env.BACKUP_ON_START || 'true').toLowerCase() !== 'false') {

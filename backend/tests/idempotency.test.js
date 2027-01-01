@@ -48,6 +48,81 @@ test('idempotency middleware replays the first response for the same key', async
   }
 });
 
+test('idempotency middleware rejects the same key with a different body', async () => {
+  resetIdempotency();
+  let calls = 0;
+  const app = express();
+  app.use(express.json());
+  app.use(idempotency());
+  app.post('/items', (req, res) => {
+    calls += 1;
+    res.status(201).json({ id: calls });
+  });
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+
+  try {
+    const baseOptions = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'conflict-key' }
+    };
+    const first = await fetch(`http://127.0.0.1:${port}/items`, {
+      ...baseOptions,
+      body: JSON.stringify({ name: 'Su' })
+    });
+    assert.equal(first.status, 201);
+
+    const second = await fetch(`http://127.0.0.1:${port}/items`, {
+      ...baseOptions,
+      body: JSON.stringify({ name: 'Kola' })
+    });
+    const secondBody = await second.json();
+    assert.equal(second.status, 409);
+    assert.equal(secondBody.code, 'IDEMPOTENCY_CONFLICT');
+    assert.equal(calls, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('idempotency middleware does not cache 4xx responses', async () => {
+  resetIdempotency();
+  let calls = 0;
+  const app = express();
+  app.use(idempotency());
+  app.post('/items', (req, res) => {
+    calls += 1;
+    if (calls === 1) return res.status(400).json({ error: 'geçersiz' });
+    return res.status(201).json({ id: calls });
+  });
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+
+  try {
+    const options = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'error-key' },
+      body: JSON.stringify({ name: 'Su' })
+    };
+    const first = await fetch(`http://127.0.0.1:${port}/items`, options);
+    assert.equal(first.status, 400);
+
+    const second = await fetch(`http://127.0.0.1:${port}/items`, options);
+    assert.equal(second.status, 201);
+    assert.equal(calls, 2);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('central error handlers return consistent JSON', async () => {
   const app = express();
   app.get('/missing', (req, res, next) => next());

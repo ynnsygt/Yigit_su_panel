@@ -111,13 +111,15 @@ export const getDateRangeError = (startDate, endDate) => {
   return '';
 };
 
+export const SERVER_TIME_ZONE = 'Europe/Istanbul';
+
 export const searchItems = (items, searchTerm, searchFields = ['name']) => {
   if (!searchTerm) return items;
-  const term = searchTerm.toLowerCase();
+  const term = searchTerm.toLocaleLowerCase('tr-TR');
   return items.filter(item =>
     searchFields.some(field => {
       const value = item[field];
-      return value && value.toString().toLowerCase().includes(term);
+      return value && value.toString().toLocaleLowerCase('tr-TR').includes(term);
     })
   );
 };

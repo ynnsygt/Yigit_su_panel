@@ -3,7 +3,7 @@ const {
     calculateFinanceStats
 } = require('../utils/financeHelpers');
 const { normalizePaymentMethod } = require('../utils/paymentMethods');
-const { filterDebtOrders } = require('../utils/debtHelpers');
+const { filterDebtOrders, loadDebtSummary } = require('../utils/debtHelpers');
 const { getQueryDateRange } = require('../utils/reportHelpers');
 const { respondWithError } = require('../utils/routeErrors');
 const { roundMoney } = require('../utils/money');
@@ -18,18 +18,27 @@ module.exports = ({ Order, Payment, Expense, Product }) => {
             const dateFilter = range ? range.dateFilter : {};
 
             const [orders, payments, expenses, products] = await Promise.all([
-                Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean(),
-                Payment.find({ ...dateFilter, writtenOff: { $ne: true } }).lean(),
-                Expense.find(dateFilter).lean(),
+                Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true }, ...dateFilter }).lean(),
+                Payment.find({ ...dateFilter, writtenOff: { $ne: true }, isDeleted: { $ne: true } }).lean(),
+                Expense.find({ ...dateFilter, isDeleted: { $ne: true } }).lean(),
                 Product.find().lean()
             ]);
 
-            const [debtOrders, debtPayments] = range
-                ? await Promise.all([
-                    Order.find({ status: 'Teslim Edildi' }).lean().then(filterDebtOrders),
-                    Payment.find({ writtenOff: { $ne: true } }).lean()
-                ])
-                : [filterDebtOrders(orders), payments];
+            let debtSummary = null;
+            let debtOrders;
+            let debtPayments;
+            if (range) {
+                debtSummary = await loadDebtSummary({ Order, Payment });
+                if (!debtSummary) {
+                    [debtOrders, debtPayments] = await Promise.all([
+                        Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true } }).lean().then(filterDebtOrders),
+                        Payment.find({ writtenOff: { $ne: true }, refunded: { $ne: true }, isDeleted: { $ne: true } }).lean()
+                    ]);
+                }
+            } else {
+                debtOrders = filterDebtOrders(orders);
+                debtPayments = payments;
+            }
 
             const stats = calculateFinanceStats({
                 orders,
@@ -37,7 +46,8 @@ module.exports = ({ Order, Payment, Expense, Product }) => {
                 expenses,
                 products,
                 debtOrders,
-                debtPayments
+                debtPayments,
+                debtSummary
             });
 
             const {
@@ -64,7 +74,8 @@ module.exports = ({ Order, Payment, Expense, Product }) => {
                     const items = Array.isArray(o.items) ? o.items : [];
                     const method = normalizePaymentMethod(o.paymentMethod);
                     const isDebt = method === 'Borç';
-                    const isManual = items.length === 0;
+                    const isManual = o.isManualDebt === true
+                        || (o.isManualDebt === undefined && items.length === 0);
                     return {
                         type: isDebt ? 'Borç Kaydı' : 'Gelir',
                         category: isManual ? 'Manuel Borç Ekleme' : (isDebt ? 'Borçlar' : 'Sipariş Gelirleri'),

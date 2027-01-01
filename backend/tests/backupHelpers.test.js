@@ -8,7 +8,8 @@ const {
     verifyBackupDocument,
     restoreBackupData,
     hasBackupForLocalDate,
-    pruneBackupFiles
+    pruneBackupFiles,
+    acquireBackupLock
 } = require('../utils/backupHelpers');
 
 test('backup document includes checksum and verifies counts', () => {
@@ -121,6 +122,65 @@ test('restore backs up via replace upsert and supports dry-run', async () => {
     assert.equal(calls[0], 'deleteMany');
     assert.equal(calls[1].type, 'insertMany');
     assert.equal(calls[1].ops.length, 2);
+});
+
+test('acquireBackupLock prevents concurrent backups and allows stale lock recovery', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-lock-test-'));
+    try {
+        const first = await acquireBackupLock(dir);
+        assert.ok(first);
+        assert.equal(await acquireBackupLock(dir), null);
+
+        await first.release();
+        assert.equal(fs.existsSync(path.join(dir, 'backup.lock')), false);
+
+        fs.writeFileSync(path.join(dir, 'backup.lock'), '{}');
+        const staleLock = path.join(dir, 'backup.lock');
+        const oldTime = new Date(Date.now() - 60 * 60 * 1000);
+        fs.utimesSync(staleLock, oldTime, oldTime);
+        const recovered = await acquireBackupLock(dir, { staleMs: 1000 });
+        assert.ok(recovered);
+        await recovered.release();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('restore failure can be rolled back from a safety backup', async () => {
+    const stored = new Map([['current-1', { _id: 'current-1', name: 'Mevcut' }]]);
+    let failNextInsert = true;
+    const model = {
+        deleteMany: async () => {
+            stored.clear();
+        },
+        insertMany: async (docs) => {
+            docs.forEach((doc) => stored.set(doc._id, doc));
+            if (failNextInsert) {
+                failNextInsert = false;
+                stored.set('partial-1', { _id: 'partial-1', name: 'Yarım' });
+                throw new Error('insert failed');
+            }
+        }
+    };
+    const targetPayload = createBackupDocument({
+        timestamp: '2026-12-22T00:00:00.000Z',
+        mongoUri: 'mongodb://localhost:test',
+        collections: { products: [{ _id: 'new-1', name: 'Yeni' }] }
+    });
+    const safetyPayload = createBackupDocument({
+        timestamp: '2026-12-22T00:01:00.000Z',
+        mongoUri: 'mongodb://localhost:test',
+        collections: { products: [{ _id: 'current-1', name: 'Mevcut' }] }
+    });
+
+    await assert.rejects(
+        restoreBackupData({ payload: targetPayload, models: { products: model }, replace: true }),
+        /insert failed/
+    );
+    assert.equal(stored.has('partial-1'), true);
+
+    await restoreBackupData({ payload: safetyPayload, models: { products: model }, replace: true });
+    assert.deepEqual([...stored.keys()], ['current-1']);
 });
 
 test('pruneBackupFiles keeps newest files per prefix', async () => {

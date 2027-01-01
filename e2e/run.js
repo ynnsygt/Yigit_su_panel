@@ -181,6 +181,22 @@ const runTests = async (page, seed) => {
     await closeToastIfVisible(page);
   });
 
+  await test('browser and server use Europe/Istanbul timezone and server date', async () => {
+    const serverTime = await api('/api/system/time');
+    assert.equal(serverTime.timezoneOffsetMinutes, -180);
+    const browserOffset = await page.evaluate(() => new Date().getTimezoneOffset());
+    assert.equal(browserOffset, -180);
+
+    await page.goto(`${FRONTEND_URL}/orders`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Sipariş Gir/ }).click();
+    const modal = page.locator('div.fixed.inset-0').filter({ hasText: 'Müşteri Ara' }).first();
+    await modal.waitFor({ state: 'visible' });
+    const dateInput = modal.locator('input[type="date"]').first();
+    assert.equal(await dateInput.inputValue(), serverTime.date);
+    await page.keyboard.press('Escape');
+    await modal.waitFor({ state: 'hidden', timeout: 10000 });
+  });
+
   await test('customer form rejects whitespace-only name and phone', async () => {
     await page.goto(`${FRONTEND_URL}/customers`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /Müşteri Ekle/ }).click();
@@ -213,7 +229,8 @@ const runTests = async (page, seed) => {
     await closeToastIfVisible(page);
   });
 
-  await test('finance expense modal has category-first order, new categories, no date, optional note', async () => {
+  await test('finance expense modal has category-first order, new categories, editable date, optional note', async () => {
+    const serverTime = await api('/api/system/time');
     await page.goto(`${FRONTEND_URL}/finance`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /Gider Ekle/ }).click();
     const modal = page.locator('div.fixed.inset-0').filter({ hasText: 'Yeni Gider Ekle' }).first();
@@ -227,7 +244,10 @@ const runTests = async (page, seed) => {
       elements.map((element) => `${element.tagName.toLowerCase()}:${element.getAttribute('type') || ''}`)
     );
     assert.deepEqual(controlOrder.slice(0, 3), ['select:', 'input:number', 'input:text']);
-    assert.equal(await modal.locator('input[type="date"]').count(), 0, 'Yeni gider modalında tarih alanı olmamalı');
+    const dateInput = modal.locator('input[type="date"]');
+    assert.equal(await dateInput.count(), 1, 'Yeni gider modalında tarih alanı olmalı');
+    assert.equal(await dateInput.inputValue(), serverTime.date);
+    assert.equal(await dateInput.getAttribute('max'), serverTime.date);
 
     await modal.getByRole('button', { name: 'Kaydet' }).click();
     await waitForToast(page, 'alert', 'Lütfen geçerli gider bilgileri giriniz');
@@ -235,7 +255,16 @@ const runTests = async (page, seed) => {
 
     await modal.locator('select').selectOption('Muhasebe');
     await modal.locator('input[type="number"]').fill('125.50');
+    await dateInput.fill('2999-01-01');
     await modal.getByRole('button', { name: 'Kaydet' }).click();
+    await waitForToast(page, 'alert', 'Gelecek bir tarih seçilemez');
+    await closeToastIfVisible(page);
+    await dateInput.fill(serverTime.date);
+    const [expenseRequest] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith('/api/expenses') && request.method() === 'POST', { timeout: 10000 }),
+      modal.getByRole('button', { name: 'Kaydet' }).click()
+    ]);
+    assert.equal(expenseRequest.postDataJSON().date, serverTime.date);
     await waitForToast(page, 'status', 'Gider ekleme başarılı');
     await modal.waitFor({ state: 'hidden', timeout: 10000 });
     await page.locator('span').filter({ hasText: /^Muhasebe$/ }).first().waitFor({ state: 'visible', timeout: 10000 });
@@ -253,13 +282,16 @@ const runTests = async (page, seed) => {
     await closeToastIfVisible(page);
   });
 
-  await test('order modal locks date, delivery decreases stock, debt payment is prefilled and editable', async () => {
+  await test('order modal allows editable date with future cap, delivery decreases stock, debt payment is prefilled and editable', async () => {
+    const serverTime = await api('/api/system/time');
     await page.goto(`${FRONTEND_URL}/orders`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /Sipariş Gir/ }).click();
     const modal = page.locator('div.fixed.inset-0').filter({ hasText: 'Müşteri Ara' }).first();
     await modal.waitFor({ state: 'visible' });
     const dateInput = modal.locator('input[type="date"]').first();
-    assert.equal(await dateInput.isDisabled(), true, 'Sipariş tarihi kilitli olmalı');
+    assert.equal(await dateInput.isDisabled(), false, 'Sipariş tarihi düzenlenebilir olmalı');
+    assert.equal(await dateInput.inputValue(), serverTime.date);
+    assert.equal(await dateInput.getAttribute('max'), serverTime.date);
 
     await modal.getByPlaceholder('Müşteri adı yazın...').fill('E2E Musteri');
     await modal.getByText('E2E Musteri', { exact: true }).first().click();
@@ -271,7 +303,11 @@ const runTests = async (page, seed) => {
     await modal.getByRole('button', { name: /SEPETE EKLE/ }).click();
     await waitForText(modal, 'Sepetim');
     await waitForText(modal, '40');
-    await modal.getByRole('button', { name: /SEPETİ ONAYLA/ }).click();
+    const [orderRequest] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith('/api/orders') && request.method() === 'POST', { timeout: 10000 }),
+      modal.getByRole('button', { name: /SEPETİ ONAYLA/ }).click()
+    ]);
+    assert.equal(orderRequest.postDataJSON().date, serverTime.date);
     await waitForToast(page, 'status', 'Sipariş girme başarılı');
     await modal.waitFor({ state: 'hidden', timeout: 10000 });
     await waitForText(page, 'E2E Musteri');
@@ -308,6 +344,51 @@ const runTests = async (page, seed) => {
       const row = [...document.querySelectorAll('tr')].find((tr) => tr.textContent.includes('E2E Musteri'));
       return row && /30/.test(row.textContent);
     }, null, { timeout: 10000 });
+  });
+
+  await test('write-off cancels orders, restores stock, refunds collections and adds only refund expense', async () => {
+    const serverTime = await api('/api/system/time');
+    await page.goto(`${FRONTEND_URL}/debts`, { waitUntil: 'domcontentloaded' });
+    const debtRow = page.locator('tr').filter({ hasText: 'E2E Musteri' }).first();
+    await debtRow.waitFor({ state: 'visible', timeout: 10000 });
+    await debtRow.getByRole('button', { name: 'Kapat' }).click();
+    const confirm = page.getByRole('dialog').filter({ hasText: 'borcunu kapatmak istediğinize' });
+    await confirm.waitFor({ state: 'visible' });
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /stoğa iade edilecek/);
+    assert.match(confirmText, /tahsilatlar iade olarak işaretlenecek/);
+    await confirm.getByRole('button', { name: 'Evet, Kapat' }).click();
+    await waitForToast(page, 'status', 'borcu kapatıldı');
+    await closeToastIfVisible(page);
+
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('tr')].find((tr) => tr.textContent.includes('E2E Musteri'));
+      return !row;
+    }, null, { timeout: 10000 });
+
+    const stock = await getProduct(seed.product._id);
+    assert.equal(stock.stock, 10, 'Write-off teslimatta düşen 2 stoğu iade etmeli');
+
+    const ordersPayload = await api(`/api/orders?startDate=${serverTime.date}&endDate=${serverTime.date}&page=1&limit=50`);
+    const orders = Array.isArray(ordersPayload) ? ordersPayload : ordersPayload.data;
+    assert.equal(orders.some((order) => order.customerName === 'E2E Musteri'), false, 'İptal edilen sipariş aktif listede olmamalı');
+
+    const expenses = await api(`/api/expenses?startDate=${serverTime.date}&endDate=${serverTime.date}`);
+    const refundExpenses = expenses.filter((expense) => expense.category === 'İade');
+    assert.equal(refundExpenses.length, 1, 'Yalnızca tek iade gideri oluşmalı');
+    assert.equal(refundExpenses[0].amount, 10, 'İade gideri yalnızca tahsil edilen 10 TL olmalı');
+    assert.match(refundExpenses[0].title, /E2E Musteri - Tahsilat İadesi/);
+
+    const payments = await api(`/api/payments?startDate=${serverTime.date}&endDate=${serverTime.date}`);
+    const refundedPayment = payments.find((payment) => payment.amount === 10);
+    assert.ok(refundedPayment, 'Tahsilat kaydı geçmişte kalmalı');
+    assert.equal(refundedPayment.refunded, true);
+    assert.equal(refundedPayment.writtenOff, false);
+    assert.equal(String(refundedPayment.refundExpenseId), String(refundExpenses[0]._id));
+
+    const debtors = await api('/api/debts');
+    const debtList = Array.isArray(debtors) ? debtors : (debtors.data || []);
+    assert.equal(debtList.some((debtor) => debtor.name === 'E2E Musteri'), false);
   });
 
   await test('Excel export downloads a valid xlsx file', async () => {
@@ -380,7 +461,10 @@ const main = async () => {
       headless: true,
       args: process.platform === 'linux' ? ['--no-sandbox'] : []
     });
-    const context = await browser.newContext({ acceptDownloads: true });
+    const context = await browser.newContext({
+      acceptDownloads: true,
+      timezoneId: 'Europe/Istanbul'
+    });
     const page = await context.newPage();
     const browserErrors = [];
     page.on('pageerror', (error) => browserErrors.push(`pageerror: ${error.message}`));

@@ -8,6 +8,8 @@ const Order = require('../models/Order');
 const Payment = require('../models/Payment');
 const Expense = require('../models/Expense');
 const IdempotencyKey = require('../models/IdempotencyKey');
+const StockMovement = require('../models/StockMovement');
+const ChangeLog = require('../models/ChangeLog');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
@@ -17,7 +19,9 @@ const models = {
     orders: Order,
     payments: Payment,
     expenses: Expense,
-    idempotencykeys: IdempotencyKey
+    idempotencykeys: IdempotencyKey,
+    stockmovements: StockMovement,
+    changelogs: ChangeLog
 };
 
 async function ensureIndexes() {

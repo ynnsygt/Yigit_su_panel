@@ -23,16 +23,25 @@ const baseOrder = ({
   date: new Date()
 });
 
-const createHarness = ({ stock: initialStock = 5, order: initialOrder = null } = {}) => {
+const createHarness = ({
+  stock: initialStock = 5,
+  order: initialOrder = null,
+  useTransaction = false,
+  extraOrders = [],
+  payments = []
+} = {}) => {
   let stock = initialStock;
   let order = initialOrder ? { ...initialOrder } : null;
   let shouldFailSave = false;
   let shouldFailOrderUpdate = false;
   const savedOrders = [];
+  const session = { id: 'tx-session' };
   const calls = {
     decrements: [],
     increments: [],
-    orderUpdates: []
+    orderUpdates: [],
+    movements: [],
+    paymentUpdates: []
   };
   const product = {
     _id: productId,
@@ -66,8 +75,11 @@ const createHarness = ({ stock: initialStock = 5, order: initialOrder = null } =
     return this;
   };
   Order.startSession = async () => ({
-    withTransaction: async () => {
-      throw new Error('Transaction numbers are only allowed on a replica set member or mongos');
+    withTransaction: async (work) => {
+      if (!useTransaction) {
+        throw new Error('Transaction numbers are only allowed on a replica set member or mongos');
+      }
+      await work(session);
     },
     endSession: async () => {}
   });
@@ -88,13 +100,31 @@ const createHarness = ({ stock: initialStock = 5, order: initialOrder = null } =
     order = null;
     return deleted;
   };
-  Order.find = () => ({ lean: async () => [] });
-  const Payment = { find: () => ({ lean: async () => [] }) };
+  Order.find = () => ({ lean: async () => (order ? [order, ...extraOrders] : [...extraOrders]) });
+  const Payment = {
+    find: () => ({ lean: async () => payments }),
+    updateOne: async (filter, update, options) => {
+      calls.paymentUpdates.push({ filter, update, options });
+      return { modifiedCount: 1 };
+    }
+  };
+
+  function StockMovement(data) {
+    Object.assign(this, data);
+    this._id = `movement-${calls.movements.length + 1}`;
+  }
+  StockMovement.prototype.save = async function save(options) {
+    this.saveOptions = options;
+    calls.movements.push(this);
+    return this;
+  };
 
   return {
     Order,
     Product,
     Payment,
+    StockMovement,
+    session,
     calls,
     savedOrders,
     getStock: () => stock,
@@ -108,7 +138,8 @@ const withServer = async (harness, run) => {
   const router = ordersRoutes({
     Order: harness.Order,
     Product: harness.Product,
-    Payment: harness.Payment
+    Payment: harness.Payment,
+    StockMovement: harness.StockMovement
   });
   const server = await startTestServer('/api/orders', router);
   try {
@@ -125,16 +156,17 @@ const orderPayload = {
   totalAmount: 20
 };
 
-test('POST /api/orders does not change stock and uses the server date', async () => {
+test('POST /api/orders does not change stock and persists the supplied valid date', async () => {
   const harness = createHarness({ stock: 5 });
-  const before = Date.now();
   await withServer(harness, async (baseUrl) => {
+    const before = new Date();
     const res = await fetch(`${baseUrl}/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...orderPayload, date: '2000-01-01T00:00:00' })
+      body: JSON.stringify({ ...orderPayload, date: '2000-01-01' })
     });
     const body = await res.json();
+    const after = new Date();
 
     assert.equal(res.status, 200);
     assert.equal(body.totalAmount, 20);
@@ -144,8 +176,42 @@ test('POST /api/orders does not change stock and uses the server date', async ()
     assert.equal(harness.savedOrders[0].paymentMethod, '-');
     assert.equal(harness.savedOrders[0].unitCost, undefined);
     assert.equal(harness.savedOrders[0].items[0].unitCost, 2);
-    assert.ok(harness.savedOrders[0].date.getTime() >= before);
-    assert.ok(harness.savedOrders[0].date.getTime() <= Date.now());
+    assert.equal(harness.savedOrders[0].date.getFullYear(), 2000);
+    assert.equal(harness.savedOrders[0].date.getMonth(), 0);
+    assert.equal(harness.savedOrders[0].date.getDate(), 1);
+    const clockMs = (date) => (((date.getHours() * 60 + date.getMinutes()) * 60 + date.getSeconds()) * 1000) + date.getMilliseconds();
+    const savedClock = clockMs(harness.savedOrders[0].date);
+    const beforeDiff = Math.abs(savedClock - clockMs(before));
+    const afterDiff = Math.abs(savedClock - clockMs(after));
+    assert.ok(Math.min(beforeDiff, 86400000 - beforeDiff) < 10000, 'Sipariş saati güncel saatten sapmamalı');
+    assert.ok(Math.min(afterDiff, 86400000 - afterDiff) < 10000, 'Sipariş saati güncel saatten sapmamalı');
+  });
+});
+
+test('POST /api/orders rejects future dates and mismatched totals', async () => {
+  const harness = createHarness({ stock: 5 });
+  await withServer(harness, async (baseUrl) => {
+    const futureRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...orderPayload, date: '2999-01-01' })
+    });
+    assert.equal(futureRes.status, 400);
+    assert.match((await futureRes.json()).error, /gelecekte olamaz/);
+
+    const mismatchRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: 'Ali',
+        customerId,
+        items: [{ productId, quantity: 3, price: 0.1 }],
+        totalAmount: 999
+      })
+    });
+    assert.equal(mismatchRes.status, 400);
+    assert.match((await mismatchRes.json()).error, /uyuşmuyor/);
+    assert.equal(harness.savedOrders.length, 0);
   });
 });
 
@@ -158,8 +224,7 @@ test('POST /api/orders rounds decimal line and order totals', async () => {
       body: JSON.stringify({
         customerName: 'Ali',
         customerId,
-        items: [{ productId, quantity: 3, price: 0.1 }],
-        totalAmount: 999
+        items: [{ productId, quantity: 3, price: 0.1 }]
       })
     });
     const body = await res.json();
@@ -236,7 +301,115 @@ test('PUT /api/orders/:id/status restores stock when saving the delivered order 
     assert.deepEqual(harness.calls.decrements, [-2]);
     assert.deepEqual(harness.calls.increments, [2]);
     assert.equal(harness.getOrder().status, 'Hazırlanıyor');
+    assert.deepEqual(harness.calls.movements.map((m) => [m.type, m.quantityDelta]), [
+      ['sale', -2],
+      ['return', 2]
+    ]);
   });
+});
+
+test('PUT /api/orders/:id/status records stock movement with the active transaction session', async () => {
+  const harness = createHarness({ stock: 5, order: baseOrder(), useTransaction: true });
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/${orderId}/status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'Teslim Edildi', paymentMethod: 'Nakit' })
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(harness.getStock(), 3);
+  });
+
+  assert.equal(harness.calls.movements.length, 1);
+  assert.equal(harness.calls.movements[0].type, 'sale');
+  assert.equal(harness.calls.movements[0].saveOptions?.session, harness.session);
+});
+
+test('reducing a delivered debt order reallocates existing payments oldest first', async () => {
+  const otherOrderId = '507f1f77bcf86cd799439014';
+  const paymentId = '507f1f77bcf86cd799439015';
+  const harness = createHarness({
+    stock: 5,
+    order: baseOrder({ status: 'Teslim Edildi', paymentMethod: 'Borç' }),
+    extraOrders: [{
+      _id: otherOrderId,
+      customerId,
+      paymentMethod: 'Borç',
+      status: 'Teslim Edildi',
+      totalAmount: 50,
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      items: []
+    }],
+    payments: [{
+      _id: paymentId,
+      customerId,
+      amount: 20,
+      method: 'Nakit',
+      date: new Date(),
+      allocations: [{ orderId, amount: 20 }],
+      allocationMode: 'order'
+    }]
+  });
+
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/${orderId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ productId, quantity: 1, price: 10 }],
+        totalAmount: 10
+      })
+    });
+    const body = await res.json();
+
+    assert.equal(res.status, 200);
+    assert.equal(body.totalAmount, 10);
+  });
+
+  assert.equal(harness.calls.paymentUpdates.length, 1);
+  assert.deepEqual(harness.calls.paymentUpdates[0].filter, { _id: paymentId });
+  assert.deepEqual(harness.calls.paymentUpdates[0].update.$set, {
+    allocations: [
+      { orderId, amount: 10 },
+      { orderId: otherOrderId, amount: 10 }
+    ],
+    allocationMode: 'oldest',
+    orderId
+  });
+});
+
+test('order mutation endpoints reject manual debt records', async () => {
+  const manualDebt = baseOrder({
+    status: 'Teslim Edildi',
+    paymentMethod: 'Borç',
+    items: [],
+    totalAmount: 100
+  });
+  const harness = createHarness({ stock: 5, order: manualDebt });
+  await withServer(harness, async (baseUrl) => {
+    const updateRes = await fetch(`${baseUrl}/${orderId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ totalAmount: 50 })
+    });
+    assert.equal(updateRes.status, 400);
+    assert.match((await updateRes.json()).error, /Manuel borç/);
+
+    const statusRes = await fetch(`${baseUrl}/${orderId}/status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'Hazırlanıyor' })
+    });
+    assert.equal(statusRes.status, 400);
+    assert.match((await statusRes.json()).error, /Manuel borç/);
+
+    const deleteRes = await fetch(`${baseUrl}/${orderId}`, { method: 'DELETE' });
+    assert.equal(deleteRes.status, 400);
+    assert.match((await deleteRes.json()).error, /Manuel borç/);
+  });
+  assert.equal(harness.calls.orderUpdates.length, 0);
+  assert.equal(harness.getStock(), 5);
 });
 
 test('PUT /api/orders/:id editing an active order does not change stock', async () => {
@@ -248,7 +421,7 @@ test('PUT /api/orders/:id editing an active order does not change stock', async 
       body: JSON.stringify({
         items: [{ productId, quantity: 4, price: 10 }],
         totalAmount: 40,
-        date: '2000-01-01T00:00:00'
+        date: '2000-01-01'
       })
     });
     const body = await res.json();
@@ -258,7 +431,10 @@ test('PUT /api/orders/:id editing an active order does not change stock', async 
     assert.equal(harness.getStock(), 5);
     assert.deepEqual(harness.calls.decrements, []);
     assert.deepEqual(harness.calls.increments, []);
-    assert.equal(body.date.getTime ? body.date.getTime() : new Date(body.date).getTime(), harness.getOrder().date.getTime());
+    const orderDate = new Date(harness.getOrder().date);
+    assert.equal(orderDate.getFullYear(), 2000);
+    assert.equal(orderDate.getMonth(), 0);
+    assert.equal(orderDate.getDate(), 1);
   });
 });
 

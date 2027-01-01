@@ -214,7 +214,7 @@ test('POST /api/payments accepts a delivered debt order for the same customer', 
   const orderId = '507f1f77bcf86cd799439015';
   const harness = createHarness({
     debtOrders: [debtOrder(100)],
-    orderLookup: { _id: orderId, customerId, status: 'Teslim Edildi', paymentMethod: 'Borç' }
+    orderLookup: { _id: orderId, customerId, status: 'Teslim Edildi', paymentMethod: 'Borç', totalAmount: 100 }
   });
   await withServer(harness, async (baseUrl) => {
     const res = await fetch(`${baseUrl}/`, {
@@ -254,6 +254,77 @@ test('PUT and DELETE reject written-off payments', async () => {
 
     const deleteRes = await fetch(`${baseUrl}/${paymentId}`, { method: 'DELETE' });
     assert.equal(deleteRes.status, 400);
+  });
+});
+
+test('POST /api/payments stores oldest-first allocations across multiple debt orders', async () => {
+  const oldOrderId = '507f1f77bcf86cd799439021';
+  const newOrderId = '507f1f77bcf86cd799439022';
+  const harness = createHarness({
+    debtOrders: [
+      { _id: oldOrderId, customerId, paymentMethod: 'Borç', status: 'Teslim Edildi', totalAmount: 100, items: [], date: '2026-01-01' },
+      { _id: newOrderId, customerId, paymentMethod: 'Borç', status: 'Teslim Edildi', totalAmount: 100, items: [], date: '2026-02-01' }
+    ],
+    paymentsList: [
+      { _id: 'p1', customerId, amount: 20, method: 'Nakit', date: '2026-01-05', writtenOff: false }
+    ]
+  });
+
+  await withServer(harness, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId, amount: 90, method: 'Nakit' })
+    });
+    const body = await res.json();
+
+    assert.equal(res.status, 201);
+    assert.equal(body.allocationMode, 'oldest');
+    assert.equal(body.orderId, oldOrderId);
+    assert.deepEqual(body.allocations, [
+      { orderId: oldOrderId, amount: 80 },
+      { orderId: newOrderId, amount: 10 }
+    ]);
+  });
+});
+
+test('POST /api/payments with explicit order constrains allocation to that order', async () => {
+  const oldOrderId = '507f1f77bcf86cd799439031';
+  const newOrderId = '507f1f77bcf86cd799439032';
+  const debtOrders = [
+    { _id: oldOrderId, customerId, paymentMethod: 'Borç', status: 'Teslim Edildi', totalAmount: 100, items: [], date: '2026-01-01' },
+    { _id: newOrderId, customerId, paymentMethod: 'Borç', status: 'Teslim Edildi', totalAmount: 50, items: [], date: '2026-02-01' }
+  ];
+  const harness = createHarness({
+    debtOrders,
+    orderLookup: { ...debtOrders[1] }
+  });
+
+  await withServer(harness, async (baseUrl) => {
+    const okRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId, amount: 30, method: 'IBAN', orderId: newOrderId })
+    });
+    const okBody = await okRes.json();
+    assert.equal(okRes.status, 201);
+    assert.equal(okBody.allocationMode, 'order');
+    assert.equal(okBody.orderId, newOrderId);
+    assert.deepEqual(okBody.allocations, [{ orderId: newOrderId, amount: 30 }]);
+  });
+
+  const overHarness = createHarness({
+    debtOrders,
+    orderLookup: { ...debtOrders[1] }
+  });
+  await withServer(overHarness, async (baseUrl) => {
+    const tooMuchRes = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId, amount: 51, method: 'IBAN', orderId: newOrderId })
+    });
+    assert.equal(tooMuchRes.status, 400);
+    assert.match((await tooMuchRes.json()).error, /seçilen siparişin kalan borcundan/);
   });
 });
 

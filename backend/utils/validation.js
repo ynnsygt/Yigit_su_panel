@@ -103,6 +103,13 @@ const optionalDate = (value, label) => {
     return date;
 };
 
+const ensureNotFutureDate = (date, label = 'tarih') => {
+    if (date && date.getTime() > Date.now()) {
+        throw createHttpError(400, `${label} gelecekte olamaz`);
+    }
+    return date;
+};
+
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const pickFields = (body, allowedFields) => {
@@ -126,6 +133,7 @@ module.exports = {
     requireString,
     optionalString,
     optionalDate,
+    ensureNotFutureDate,
     escapeRegex,
     pickFields
 };

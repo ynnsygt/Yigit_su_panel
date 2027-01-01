@@ -46,3 +46,38 @@ test('schemas coerce numeric fields and reject invalid values', () => {
     assert.equal(invalidOrder.success, false);
     assert.match(invalidOrder.error.issues[0].message, /Adet/);
 });
+
+test('schemas enforce maximum lengths, item counts, amount limits and strip unknown fields', () => {
+    const tooLongName = schemas.customerCreate.safeParse({
+        name: 'a'.repeat(201),
+        phone: '5550000000'
+    });
+    assert.equal(tooLongName.success, false);
+    assert.match(tooLongName.error.issues[0].message, /en fazla 200/);
+
+    const tooManyItems = schemas.orderCreate.safeParse({
+        customerId,
+        items: Array.from({ length: 201 }, () => ({ productId, quantity: 1, price: 10 }))
+    });
+    assert.equal(tooManyItems.success, false);
+    assert.match(tooManyItems.error.issues[0].message, /en fazla 200/);
+
+    const hugeAmount = schemas.paymentCreate.safeParse({
+        customerId,
+        amount: 100000000001,
+        method: 'Nakit'
+    });
+    assert.equal(hugeAmount.success, false);
+    assert.match(hugeAmount.error.issues[0].message, /çok büyük/);
+
+    const stripped = schemas.productCreate.safeParse({
+        name: 'Su',
+        salePrice: 20,
+        unexpectedField: 'gizli',
+        stock: 5
+    });
+    assert.equal(stripped.success, true);
+    assert.equal('unexpectedField' in stripped.data, false);
+    assert.equal(stripped.data.name, 'Su');
+    assert.equal(stripped.data.stock, 5);
+});

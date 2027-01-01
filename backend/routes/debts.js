@@ -5,26 +5,41 @@ const {
     requireString,
     optionalString,
     requirePositiveNumber,
-    optionalDate
+    optionalDate,
+    ensureNotFutureDate,
+    toFiniteNumber
 } = require('../utils/validation');
-const { calculateCustomerDebts, filterDebtOrders } = require('../utils/debtHelpers');
+const { calculateCustomerDebts, filterDebtOrders, isManualDebtOrder, loadDebtSummary, buildDebtLedger, syncCustomerPaymentAllocations } = require('../utils/debtHelpers');
 const { withOptionalTransaction } = require('../utils/transaction');
 const { withKeyedMutex } = require('../utils/keyedMutex');
 const { getPagination, buildPaginatedResponse } = require('../utils/pagination');
 const { respondWithError } = require('../utils/routeErrors');
 const { roundMoney } = require('../utils/money');
+const { softDeleteDocument, isDeleted } = require('../utils/softDelete');
+const { recordChange } = require('../utils/changeLog');
+const { recordStockMovement } = require('../utils/stockLedger');
 const { schemas, validateBody } = require('../validation');
 
 const loadCustomerSources = async ({ Order, Payment }, customerId, session) => {
     const findOptions = session ? { session } : {};
     const [rawOrders, payments] = await Promise.all([
-        Order.find({ customerId, status: 'Teslim Edildi' }, null, findOptions).lean(),
-        Payment.find({ customerId, writtenOff: { $ne: true } }, null, findOptions).lean()
+        Order.find({ customerId, isDeleted: { $ne: true } }, null, findOptions).lean(),
+        Payment.find({
+            customerId,
+            writtenOff: { $ne: true },
+            refunded: { $ne: true },
+            isDeleted: { $ne: true }
+        }, null, findOptions).lean()
     ]);
     return { orders: filterDebtOrders(rawOrders), payments };
 };
 
-module.exports = ({ Order, Payment, Customer, Expense }) => {
+const parseDebtDate = (value) => {
+    const date = optionalDate(value, 'tarih');
+    return ensureNotFutureDate(date, 'Borç tarihi');
+};
+
+module.exports = ({ Order, Payment, Customer, Expense, Product, StockMovement, ChangeLog }) => {
     const router = express.Router();
 
     router.post('/manual', validateBody(schemas.manualDebtCreate), async (req, res, next) => {
@@ -35,7 +50,7 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
             if (amount <= 0) {
                 throw createHttpError(400, 'Borç tutarı pozitif bir sayı olmalıdır');
             }
-            const date = optionalDate(req.body.date, 'tarih');
+            const date = req.body.date !== undefined ? parseDebtDate(req.body.date) : undefined;
             const description = req.body.description === undefined ? '' : optionalString(req.body.description, 'Açıklama');
 
             const newDebtRecord = await withKeyedMutex(`customer:${customerId}`, () => withOptionalTransaction(Order, async (txSession) => {
@@ -56,12 +71,23 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                     totalAmount: amount,
                     status: 'Teslim Edildi',
                     paymentMethod: 'Borç',
+                    isManualDebt: true,
                     note: description,
                     date: date || new Date()
                 });
 
-                await record.save(saveOptions);
-                return record;
+                const saved = await record.save(saveOptions);
+                await recordChange({
+                    ChangeLog,
+                    entityType: 'Order',
+                    entityId: saved?._id || record._id,
+                    action: 'manual_debt_create',
+                    before: null,
+                    after: saved || record,
+                    session: txSession,
+                    requestId: req.requestId
+                });
+                return saved || record;
             }));
             res.status(201).json(newDebtRecord);
         } catch (err) {
@@ -73,8 +99,8 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
         try {
             const id = requireObjectId(req.params.id, 'borç kimliği');
             const previewOrder = await Order.findById(id);
-            if (!previewOrder) return res.status(404).json({ error: 'Borç kaydı bulunamadı' });
-            if (Array.isArray(previewOrder.items) && previewOrder.items.length > 0) {
+            if (!previewOrder || isDeleted(previewOrder)) return res.status(404).json({ error: 'Borç kaydı bulunamadı' });
+            if (!isManualDebtOrder(previewOrder)) {
                 return res.status(400).json({ error: 'Sadece manuel borç kayıtları güncellenebilir. Bu bir sipariş kaydıdır.' });
             }
             const lockKey = previewOrder.customerId ? `customer:${previewOrder.customerId}` : `debt:${id}`;
@@ -83,8 +109,8 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                 const findOptions = txSession ? { session: txSession } : {};
                 const saveOptions = txSession ? { session: txSession } : {};
                 const existing = await Order.findById(id, null, findOptions);
-                if (!existing) throw createHttpError(404, 'Borç kaydı bulunamadı');
-                if (Array.isArray(existing.items) && existing.items.length > 0) {
+                if (!existing || isDeleted(existing)) throw createHttpError(404, 'Borç kaydı bulunamadı');
+                if (!isManualDebtOrder(existing)) {
                     throw createHttpError(400, 'Sadece manuel borç kayıtları güncellenebilir. Bu bir sipariş kaydıdır.');
                 }
 
@@ -106,15 +132,34 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                     }
                 }
 
+                const before = typeof existing.toObject === 'function' ? existing.toObject() : { ...existing };
                 if (req.body.amount !== undefined) existing.totalAmount = nextAmount;
                 if (req.body.description !== undefined) existing.note = optionalString(req.body.description, 'Açıklama');
                 if (req.body.date !== undefined && req.body.date !== null && req.body.date !== '') {
-                    const date = optionalDate(req.body.date, 'tarih');
+                    const date = parseDebtDate(req.body.date);
                     if (date) existing.date = date;
                 }
 
-                await existing.save(saveOptions);
-                return existing;
+                const saved = await existing.save(saveOptions);
+                await recordChange({
+                    ChangeLog,
+                    entityType: 'Order',
+                    entityId: id,
+                    action: 'manual_debt_update',
+                    before,
+                    after: saved || existing,
+                    session: txSession,
+                    requestId: req.requestId
+                });
+                if (req.body.amount !== undefined && existing.customerId) {
+                    await syncCustomerPaymentAllocations({
+                        Order,
+                        Payment,
+                        customerId: existing.customerId,
+                        session: txSession
+                    });
+                }
+                return saved || existing;
             }));
             res.json(order);
         } catch (err) {
@@ -126,21 +171,22 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
         try {
             const id = requireObjectId(req.params.id, 'borç kimliği');
             const previewOrder = await Order.findById(id);
-            if (!previewOrder) return res.status(404).json({ error: 'Borç kaydı bulunamadı' });
-            if (Array.isArray(previewOrder.items) && previewOrder.items.length > 0) {
+            if (!previewOrder || isDeleted(previewOrder)) return res.status(404).json({ error: 'Borç kaydı bulunamadı' });
+            if (!isManualDebtOrder(previewOrder)) {
                 return res.status(400).json({ error: 'Sadece manuel borç kayıtları silinebilir. Bu bir sipariş kaydıdır.' });
             }
             const lockKey = previewOrder.customerId ? `customer:${previewOrder.customerId}` : `debt:${id}`;
 
-            await withKeyedMutex(lockKey, async () => {
-                const order = await Order.findById(id);
-                if (!order) throw createHttpError(404, 'Borç kaydı bulunamadı');
-                if (Array.isArray(order.items) && order.items.length > 0) {
+            await withKeyedMutex(lockKey, () => withOptionalTransaction(Order, async (txSession) => {
+                const findOptions = txSession ? { session: txSession } : {};
+                const order = await Order.findById(id, null, findOptions);
+                if (!order || isDeleted(order)) throw createHttpError(404, 'Borç kaydı bulunamadı');
+                if (!isManualDebtOrder(order)) {
                     throw createHttpError(400, 'Sadece manuel borç kayıtları silinebilir. Bu bir sipariş kaydıdır.');
                 }
 
                 if (order.customerId) {
-                    const { orders, payments } = await loadCustomerSources({ Order, Payment }, order.customerId);
+                    const { orders, payments } = await loadCustomerSources({ Order, Payment }, order.customerId, txSession);
                     const otherOrders = orders.filter((item) => String(item._id) !== String(order._id));
                     const debtMap = calculateCustomerDebts(otherOrders, payments);
                     const otherDebt = debtMap[String(order.customerId)]?.debt || 0;
@@ -150,8 +196,30 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                     }
                 }
 
-                await Order.findByIdAndDelete(id);
-            });
+                const deleted = await softDeleteDocument(Order, id, {
+                    reason: 'Manuel borç silindi',
+                    session: txSession,
+                    returnDocument: 'after'
+                });
+                await recordChange({
+                    ChangeLog,
+                    entityType: 'Order',
+                    entityId: id,
+                    action: 'manual_debt_delete',
+                    before: order,
+                    after: deleted || { ...order, isDeleted: true },
+                    session: txSession,
+                    requestId: req.requestId
+                });
+                if (order.customerId) {
+                    await syncCustomerPaymentAllocations({
+                        Order,
+                        Payment,
+                        customerId: order.customerId,
+                        session: txSession
+                    });
+                }
+            }));
             res.json({ msg: 'Manuel borç kaydı silindi' });
         } catch (err) {
             respondWithError(err, res, next);
@@ -160,13 +228,20 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
 
     router.get('/', async (req, res, next) => {
         try {
-            const [rawOrders, payments, customers] = await Promise.all([
-                Order.find({ status: 'Teslim Edildi' }).lean(),
-                Payment.find({ writtenOff: { $ne: true } }).lean(),
+            const [debtSummary, customers] = await Promise.all([
+                loadDebtSummary({ Order, Payment }),
                 Customer.find({}).lean()
             ]);
-            const debtOrders = filterDebtOrders(rawOrders);
-            const debtMap = calculateCustomerDebts(debtOrders, payments);
+            let debtMap;
+            if (debtSummary) {
+                debtMap = debtSummary.debtsByCustomer;
+            } else {
+                const [rawOrders, payments] = await Promise.all([
+                    Order.find({ isDeleted: { $ne: true } }).lean(),
+                    Payment.find({ writtenOff: { $ne: true }, refunded: { $ne: true }, isDeleted: { $ne: true } }).lean()
+                ]);
+                debtMap = calculateCustomerDebts(filterDebtOrders(rawOrders), payments);
+            }
             let debtList = customers.map(cust => {
                 const remaining = debtMap[String(cust._id)]?.remaining || 0;
                 if (remaining > 0) {
@@ -207,11 +282,12 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
 
             const formattedOrders = orders.map(o => {
                 const items = Array.isArray(o.items) ? o.items : [];
+                const manual = isManualDebtOrder(o);
                 return {
-                    type: items.length === 0 ? 'Devir/Manuel Borç' : 'Sipariş',
+                    type: manual ? 'Devir/Manuel Borç' : 'Sipariş',
                     date: o.date,
                     amount: o.totalAmount,
-                    description: items.length === 0 ? (o.note || 'Manuel Borç Girişi') : items.map(i => `${i.quantity}x ${i.productName}`).join(', '),
+                    description: manual ? (o.note || 'Manuel Borç Girişi') : items.map(i => `${i.quantity}x ${i.productName}`).join(', '),
                     isDebt: true
                 };
             });
@@ -243,14 +319,18 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
 
                 const [customer, rawDebtOrders, payments] = await Promise.all([
                     Customer ? Customer.findById(customerId, null, findOptions) : Promise.resolve(null),
-                    Order.find({ customerId, status: 'Teslim Edildi' }, null, findOptions),
-                    Payment.find({ customerId, writtenOff: { $ne: true } }, null, findOptions)
+                    Order.find({ customerId, isDeleted: { $ne: true } }, null, findOptions),
+                    Payment.find({
+                        customerId,
+                        writtenOff: { $ne: true },
+                        refunded: { $ne: true },
+                        isDeleted: { $ne: true }
+                    }, null, findOptions)
                 ]);
                 const debtOrders = filterDebtOrders(rawDebtOrders);
-
-                const debtMap = calculateCustomerDebts(debtOrders, payments);
-                const totalDebt = debtMap[customerId]?.debt || 0;
-                const totalPaid = debtMap[customerId]?.paid || 0;
+                const ledger = buildDebtLedger(debtOrders, payments);
+                const totalDebt = ledger.debtsByCustomer[customerId]?.debt || 0;
+                const totalPaid = ledger.debtsByCustomer[customerId]?.paid || 0;
                 const remaining = Math.max(0, totalDebt - totalPaid);
 
                 if (remaining <= 0) {
@@ -258,70 +338,149 @@ module.exports = ({ Order, Payment, Customer, Expense }) => {
                 }
 
                 const customerName = customer?.name || debtOrders[0]?.customerName || 'Müşteri';
-                const paymentIds = payments.map((payment) => payment._id);
-                let expense = null;
-                let paymentsUpdated = false;
-                let ordersDeleted = false;
-                try {
-                    expense = await new Expense({
-                        title: `${customerName} - Silinen Borç`,
-                        amount: remaining,
-                        category: 'Zayi/Fire',
-                        date: new Date()
-                    }).save(saveOptions);
+                const paymentIds = payments.map((payment) => payment._id).filter(Boolean);
+                const stockRestoreMap = {};
+                debtOrders.forEach((order) => {
+                    (Array.isArray(order.items) ? order.items : []).forEach((item) => {
+                        const productId = item?.productId ? String(item.productId) : null;
+                        const quantity = toFiniteNumber(item?.quantity);
+                        if (!productId || quantity === null || quantity <= 0) return;
+                        stockRestoreMap[productId] = (stockRestoreMap[productId] || 0) + quantity;
+                    });
+                });
 
-                    if (paymentIds.length > 0) {
+                let refundExpense = null;
+                let paymentsRefunded = false;
+                let ordersCancelled = false;
+                const restoredProducts = [];
+                try {
+                    if (totalPaid > 0) {
+                        refundExpense = await new Expense({
+                            title: `${customerName} - Tahsilat İadesi`,
+                            amount: totalPaid,
+                            category: 'İade',
+                            date: new Date()
+                        }).save(saveOptions);
+                    }
+
+                    if (paymentIds.length > 0 && typeof Payment.updateMany === 'function') {
                         await Payment.updateMany(
-                            { _id: { $in: paymentIds }, writtenOff: { $ne: true } },
+                            { _id: { $in: paymentIds }, writtenOff: { $ne: true }, refunded: { $ne: true } },
                             {
                                 $set: {
-                                    writtenOff: true,
-                                    writtenOffAt: new Date(),
-                                    writeOffExpenseId: expense._id
+                                    refunded: true,
+                                    refundedAt: new Date(),
+                                    refundExpenseId: refundExpense?._id
                                 }
                             },
                             writeOptions
                         );
-                        paymentsUpdated = true;
+                        paymentsRefunded = true;
                     }
 
-                    if (debtOrders.length > 0) {
-                        await Order.deleteMany(
-                            { _id: { $in: debtOrders.map(order => order._id) } },
+                    if (Product && Object.keys(stockRestoreMap).length > 0) {
+                        for (const [productId, quantity] of Object.entries(stockRestoreMap)) {
+                            const beforeProduct = await Product.findById(productId, null, findOptions).catch(() => null);
+                            const updated = await Product.findByIdAndUpdate(
+                                productId,
+                                { $inc: { stock: quantity } },
+                                txSession
+                                    ? { returnDocument: 'after', session: txSession }
+                                    : { returnDocument: 'after' }
+                            );
+                            if (updated) restoredProducts.push({ productId, quantity });
+                            const newStock = toFiniteNumber(updated?.stock);
+                            const previousStock = beforeProduct
+                                ? toFiniteNumber(beforeProduct.stock)
+                                : (newStock !== null ? roundMoney(newStock - quantity) : null);
+                            await recordStockMovement({
+                                StockMovement,
+                                productId,
+                                productName: updated?.name || beforeProduct?.name || '',
+                                type: 'writeoff_return',
+                                quantityDelta: quantity,
+                                previousStock,
+                                newStock: newStock !== null ? roundMoney(newStock) : (previousStock !== null ? roundMoney(previousStock + quantity) : null),
+                                reason: 'Borç silme - satış iptali stok iadesi',
+                                session: txSession
+                            });
+                        }
+                    }
+
+                    if (debtOrders.length > 0 && typeof Order.updateMany === 'function') {
+                        const orderIds = debtOrders.map((order) => order._id).filter(Boolean);
+                        await Order.updateMany(
+                            { _id: { $in: orderIds } },
+                            {
+                                $set: {
+                                    isDeleted: true,
+                                    deletedAt: new Date(),
+                                    deletionReason: 'Borç silindi - satış iptal edildi'
+                                }
+                            },
                             writeOptions
                         );
-                        ordersDeleted = true;
+                        ordersCancelled = true;
+                        for (const order of debtOrders) {
+                            await recordChange({
+                                ChangeLog,
+                                entityType: 'Order',
+                                entityId: order._id,
+                                action: 'writeoff_cancel',
+                                before: order,
+                                after: { ...(typeof order.toObject === 'function' ? order.toObject() : order), isDeleted: true },
+                                session: txSession,
+                                requestId: req.requestId
+                            });
+                        }
                     }
                 } catch (err) {
                     if (!txSession) {
-                        if (ordersDeleted && typeof Order.insertMany === 'function') {
-                            const docs = debtOrders.map((order) => (typeof order.toObject === 'function' ? order.toObject() : order));
-                            await Order.insertMany(docs).catch(() => {});
+                        if (ordersCancelled) {
+                            const orderIds = debtOrders.map((order) => order._id).filter(Boolean);
+                            await Order.updateMany(
+                                { _id: { $in: orderIds } },
+                                { $set: { isDeleted: false, deletedAt: null, deletionReason: '' } }
+                            ).catch(() => {});
                         }
-                        if (paymentsUpdated && paymentIds.length > 0) {
+                        if (paymentsRefunded && paymentIds.length > 0 && typeof Payment.updateMany === 'function') {
                             await Payment.updateMany(
                                 { _id: { $in: paymentIds } },
                                 {
-                                    $set: { writtenOff: false },
-                                    $unset: { writtenOffAt: 1, writeOffExpenseId: 1 }
+                                    $set: { refunded: false, refundedAt: null },
+                                    $unset: { refundExpenseId: 1 }
                                 }
                             ).catch(() => {});
                         }
-                        if (expense) {
-                            await Expense.findByIdAndDelete(expense._id).catch(() => {});
+                        for (const { productId, quantity } of restoredProducts) {
+                            if (Product) {
+                                await Product.findByIdAndUpdate(productId, { $inc: { stock: -quantity } }).catch(() => {});
+                            }
+                        }
+                        if (refundExpense) {
+                            await Expense.findByIdAndDelete(refundExpense._id).catch(() => {});
                         }
                     }
                     throw err;
                 }
 
-                return { remaining, expense, customerName };
+                return {
+                    totalDebt,
+                    totalPaid,
+                    remaining,
+                    refundedAmount: totalPaid,
+                    refundExpense,
+                    customerName
+                };
             };
 
             const result = await withKeyedMutex(`customer:${customerId}`, () => withOptionalTransaction(Order, applyWriteOff));
             res.json({
-                msg: 'Müşterinin borcu silindi ve gider kaydedildi (ödeme geçmişi korundu)',
-                writtenOffAmount: result.remaining,
-                expense: result.expense
+                msg: 'Borç silindi: satış iptal edildi, stok iade edildi, tahsilatlar iade olarak işaretlendi',
+                writtenOffAmount: result.totalDebt,
+                refundedAmount: result.refundedAmount,
+                expense: result.refundExpense,
+                refundExpense: result.refundExpense
             });
         } catch (err) {
             respondWithError(err, res, next);

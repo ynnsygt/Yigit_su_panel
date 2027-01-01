@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   calculateFinanceStats,
-  calculateCustomerDebts
+  calculateCustomerDebts,
+  loadDebtSummary
 } = require('../utils/financeHelpers');
 
 test('calculateFinanceStats computes delivered revenue, cost, profit, and per-customer debt', () => {
@@ -50,7 +51,7 @@ test('calculateFinanceStats computes delivered revenue, cost, profit, and per-cu
   assert.equal(stats.currentCash, 190);
 });
 
-test('manual debt orders stay out of revenue while their collections add to payment methods and net profit', () => {
+test('manual debt orders stay out of revenue and profit while their collections add to payment methods and cash', () => {
   const orders = [
     {
       customerId: 'manual-customer',
@@ -77,7 +78,8 @@ test('manual debt orders stay out of revenue while their collections add to paym
   assert.equal(stats.totalSales, 100);
   assert.equal(stats.totalCost, 20);
   assert.equal(stats.manualDebtCollections, 40);
-  assert.equal(stats.netProfit, 120);
+  assert.equal(stats.netProfit, 80);
+  assert.equal(stats.cashInflow, 70);
   assert.equal(stats.paymentMethodTotals.Nakit, 40);
   assert.equal(stats.paymentMethodTotals.IBAN, 30);
   assert.equal(stats.paymentMethodTotals['Borç'], 100);
@@ -137,4 +139,87 @@ test('debt stock can use all-time data while income and expense use the period d
   assert.equal(stats.totalOutstandingDebt, 110);
   assert.equal(stats.debtsByCustomer.a.remaining, 70);
   assert.equal(stats.debtsByCustomer.b.remaining, 40);
+});
+
+test('manual debt collections linked to orderId use manualDebtOrderIds without proportional sharing', () => {
+  const orders = [
+    {
+      _id: 'manual-1',
+      customerId: 'c1',
+      paymentMethod: 'Borç',
+      totalAmount: 75,
+      status: 'Teslim Edildi',
+      isManualDebt: true,
+      items: []
+    },
+    {
+      _id: 'normal-1',
+      customerId: 'c1',
+      paymentMethod: 'Borç',
+      totalAmount: 100,
+      status: 'Teslim Edildi',
+      items: [{ productId: 'p1', quantity: 1, price: 100, unitCost: 10 }]
+    }
+  ];
+  const payments = [
+    { customerId: 'c1', orderId: 'manual-1', amount: 40, method: 'Nakit' },
+    { customerId: 'c1', orderId: 'normal-1', amount: 25, method: 'IBAN' },
+    { customerId: 'c1', amount: 30, method: 'Nakit' }
+  ];
+  const debtSummary = {
+    debtsByCustomer: { c1: { customerId: 'c1', debt: 175, paid: 95, remaining: 80 } },
+    totalDebtTotals: { c1: 175 },
+    manualDebtTotals: { c1: 75 },
+    manualDebtOrderIds: ['manual-1']
+  };
+
+  const stats = calculateFinanceStats({ orders, payments, debtSummary });
+
+  assert.equal(stats.manualDebtCollections, 52.86);
+  assert.equal(stats.netProfit, 90);
+  assert.equal(stats.totalOutstandingDebt, 80);
+  assert.equal(stats.cashInflow, 95);
+});
+
+test('loadDebtSummary uses the shared ledger and falls back to null without find support', async () => {
+  assert.equal(await loadDebtSummary({ Order: {}, Payment: {} }), null);
+
+  const orders = [
+    {
+      _id: 'm1',
+      customerId: 'c1',
+      paymentMethod: 'Borç',
+      status: 'Teslim Edildi',
+      totalAmount: 50,
+      isManualDebt: true,
+      items: [],
+      date: new Date(2026, 0, 1)
+    },
+    {
+      _id: 'n1',
+      customerId: 'c1',
+      paymentMethod: 'Borç',
+      status: 'Teslim Edildi',
+      totalAmount: 100,
+      items: [{ productId: 'p1', quantity: 1, price: 100 }],
+      date: new Date(2026, 0, 2)
+    }
+  ];
+  const payments = [
+    { _id: 'p1', customerId: 'c1', amount: 30, method: 'Nakit', date: new Date(2026, 0, 3) }
+  ];
+  const chainable = (data) => ({ lean: async () => data });
+  const Order = { find: () => chainable(orders) };
+  const Payment = { find: () => chainable(payments) };
+
+  const summary = await loadDebtSummary({ Order, Payment });
+
+  assert.equal(summary.debtsByCustomer.c1.debt, 150);
+  assert.equal(summary.debtsByCustomer.c1.paid, 30);
+  assert.equal(summary.debtsByCustomer.c1.remaining, 120);
+  assert.deepEqual(summary.totalDebtTotals, { c1: 150 });
+  assert.deepEqual(summary.manualDebtTotals, { c1: 50 });
+  assert.deepEqual(summary.manualDebtOrderIds, ['m1']);
+  assert.equal(summary.orderBalances.m1.remaining, 20);
+  assert.equal(summary.orderBalances.n1.remaining, 100);
 });

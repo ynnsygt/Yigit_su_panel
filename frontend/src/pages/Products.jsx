@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Plus, Trash2, FileDown, AlertOctagon } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
@@ -15,6 +15,7 @@ import { API_URL } from '../config';
 const Products = () => {
   const [products, setProducts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [newProduct, setNewProduct] = useState({ name: '', stock: '', unitPrice: '', salePrice: '' });
@@ -25,23 +26,38 @@ const Products = () => {
   const [wasteData, setWasteData] = useState({ quantity: '', reason: 'Bozuk/Kırık' });
 
   const nextProductsRequest = useLatestRequest();
+  const hasLoadedRef = useRef(false);
   const fetchProducts = useCallback(async () => { 
     const isLatest = nextProductsRequest();
-    setIsLoading(true); 
+    if (!hasLoadedRef.current) setIsLoading(true);
+    else setIsFetching(true);
     setLoadError('');
     try { 
       const res = await axios.get(`${API_URL}/api/products`); 
       if (!isLatest()) return;
-      setProducts(res.data); 
+      setProducts(res.data);
+      hasLoadedRef.current = true;
     } catch (error) { 
       if (!isLatest()) return;
       console.error('Hata:', error);
       setLoadError(getApiErrorMessage(error, 'Ürünler yüklenemedi'));
     } finally { 
-      if (isLatest()) setIsLoading(false); 
+      if (isLatest()) {
+        setIsLoading(false);
+        setIsFetching(false);
+      }
     } 
   }, [nextProductsRequest]);
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
+
+  useEffect(() => {
+    if (!wasteModal.show) return undefined;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setWasteModal({ show: false, product: null });
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [wasteModal.show]);
   
   const handleUpdateProduct = async (id, updatedData, successMsg = "Güncelleme başarılı") => { 
     if (isSubmitting) return false;
@@ -182,17 +198,18 @@ const Products = () => {
   const totalStockValue = products.reduce((sum, p) => sum + (p.stock || 0) * (p.unitPrice || 0), 0);
   const totalSaleValue = products.reduce((sum, p) => sum + (p.stock || 0) * (p.salePrice || 0), 0);
 
-  if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
+  if (isLoading && !hasLoadedRef.current) return <div className="bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
   return (
-    <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
+    <div className="p-4 md:p-8 min-h-screen bg-gray-900 text-white print:p-0 print:bg-white print:text-black">
       {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
       <PrintHeader title="STOK DURUM RAPORU" />
       <ConfirmationModal isOpen={deleteModal.show} message="Bu ürünü silmek istediğinize emin misiniz? Bu işlem geri alınamaz." onConfirm={() => confirmDelete(handleDeleteProduct)} onCancel={cancelDelete}/>
       
       <div className="flex justify-between items-center mb-8 no-print">
         <div className="flex items-center gap-3">
-          <h1 className="text-3xl font-bold">Ürün Yönetimi</h1>
+            <h1 className="text-3xl font-bold">Ürün Yönetimi</h1>
+            {isFetching && <span className="text-xs text-gray-400">Yükleniyor...</span>}
           <div className="text-sm bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-gray-300">
             Toplam Stok Değeri: <span className="font-semibold text-white">{formatCurrencyForExcel(totalStockValue)}</span>
             <span className="mx-2 text-gray-500">•</span>
@@ -228,8 +245,8 @@ const Products = () => {
         </div>
       )}
       {wasteModal.show && wasteModal.product && (
-          <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[200] animate-fade-in no-print">
-            <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 shadow-2xl max-w-sm w-full text-center">
+          <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[200] animate-fade-in no-print p-4">
+            <div role="dialog" aria-modal="true" aria-label="Zayi bildirimi" className="bg-gray-800 p-6 md:p-8 rounded-xl border border-gray-600 shadow-2xl max-w-sm w-full text-center">
               <div className="flex justify-center mb-4"><div className="bg-orange-900/30 p-3 rounded-full border border-orange-500/30"><AlertOctagon size={40} className="text-orange-500" /></div></div>
               <h3 className="text-xl font-bold text-white mb-1">Zayi (Fire) Bildirimi</h3>
               <p className="text-gray-400 text-sm mb-4">{wasteModal.product.name}</p>

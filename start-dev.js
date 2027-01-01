@@ -137,8 +137,15 @@ const tryStartMongo = async () => {
       '--bind_ip', '127.0.0.1'
     ], { stdio: 'ignore', windowsHide: true });
 
+    mongoProcess.spawnError = null;
     mongoProcess.on('error', (err) => {
+      mongoProcess.spawnError = err;
       console.error('❌ mongod başlatma hatası:', err.message);
+    });
+    mongoProcess.on('exit', (code, signal) => {
+      if (code !== 0 && code !== null) {
+        console.error(`❌ mongod erken kapandı (kod: ${code}, sinyal: ${signal ?? '-'}). Log: ${logPath}`);
+      }
     });
 
     return { startedByUs: true, process: mongoProcess };
@@ -147,13 +154,17 @@ const tryStartMongo = async () => {
   return { startedByUs: false, process: null };
 };
 
-const waitForMongo = async () => {
+const waitForMongo = async (mongoProcess) => {
   const deadline = Date.now() + CONNECT_TIMEOUT_MS;
   process.stdout.write('⏳ MongoDB bağlantısı bekleniyor');
   while (Date.now() < deadline) {
     if (await isPortOpen(MONGO_HOST, MONGO_PORT)) {
       process.stdout.write('\n');
       return true;
+    }
+    if (mongoProcess && (mongoProcess.spawnError || mongoProcess.exitCode !== null)) {
+      process.stdout.write('\n');
+      return false;
     }
     process.stdout.write('.');
     await sleep(POLL_INTERVAL_MS);
@@ -165,8 +176,13 @@ const waitForMongo = async () => {
 const main = async () => {
   const { startedByUs, process: mongoProcess } = await tryStartMongo();
 
-  const connected = await waitForMongo();
+  const connected = await waitForMongo(mongoProcess);
   if (!connected) {
+    if (mongoProcess?.spawnError) {
+      console.error(`   mongod başlatma hatası: ${mongoProcess.spawnError.message}`);
+    } else if (mongoProcess?.exitCode !== null && mongoProcess?.exitCode !== undefined) {
+      console.error(`   mongod erken kapandı (çıkış kodu: ${mongoProcess.exitCode}).`);
+    }
     console.error(`\n❌ MongoDB'ye ${MONGO_HOST}:${MONGO_PORT} üzerinden bağlanılamadı.`);
     console.error('   Frontend ve backend başlatılmadı. Lütfen MongoDB servisini kontrol edin.');
     if (startedByUs) killProcessTree(mongoProcess);

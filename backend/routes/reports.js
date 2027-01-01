@@ -1,6 +1,6 @@
 const express = require('express');
 const { calculateFinanceStats } = require('../utils/financeHelpers');
-const { filterDebtOrders } = require('../utils/debtHelpers');
+const { filterDebtOrders, loadDebtSummary } = require('../utils/debtHelpers');
 const { normalizePaymentMethod } = require('../utils/paymentMethods');
 const { getLocalDateString } = require('../utils/dateHelpers');
 const {
@@ -18,6 +18,7 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
     const getTopExpenseCategories = (expenses) => {
         const categories = {};
         expenses.forEach(e => {
+            if (!e || e.isDeleted === true) return;
             if (!categories[e.category]) {
                 categories[e.category] = 0;
             }
@@ -41,6 +42,7 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
             const [orders, products] = await Promise.all([
                 Order.find({
                     status: 'Teslim Edildi',
+                    isDeleted: { $ne: true },
                     ...range.dateFilter,
                     'items.0': { $exists: true }
                 }).lean(),
@@ -84,28 +86,41 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
     router.get('/summary', async (req, res, next) => {
         try {
             const { period } = req.query;
-            if (!period || !['daily', 'weekly', 'monthly'].includes(period)) {
-                return res.status(400).json({ error: 'Geçersiz periyot. Kullanım: daily, weekly, monthly' });
+            if (!period || !['daily', 'weekly', 'monthly', 'yearly'].includes(period)) {
+                return res.status(400).json({ error: 'Geçersiz periyot. Kullanım: daily, weekly, monthly, yearly' });
             }
 
-            const { startDate, endDate, dateFilter } = getPeriodRange(period);
+            const { startDate, endDate, dateFilter, month, year } = getPeriodRange(period, new Date(), {
+                month: req.query.month,
+                year: req.query.year
+            });
 
-            const [orders, payments, expenses, products, debtOrdersAll, debtPaymentsAll] = await Promise.all([
-                Order.find({ status: 'Teslim Edildi', ...dateFilter }).lean(),
-                Payment.find({ ...dateFilter, writtenOff: { $ne: true } }).lean(),
-                Expense.find(dateFilter).lean(),
+            const [orders, payments, expenses, products, debtSummaryRaw] = await Promise.all([
+                Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true }, ...dateFilter }).lean(),
+                Payment.find({ ...dateFilter, writtenOff: { $ne: true }, isDeleted: { $ne: true } }).lean(),
+                Expense.find({ ...dateFilter, isDeleted: { $ne: true } }).lean(),
                 Product.find().lean(),
-                Order.find({ status: 'Teslim Edildi' }).lean(),
-                Payment.find({ writtenOff: { $ne: true } }).lean()
+                loadDebtSummary({ Order, Payment })
             ]);
+
+            let debtSummary = debtSummaryRaw;
+            let debtOrders;
+            let debtPayments;
+            if (!debtSummary) {
+                [debtOrders, debtPayments] = await Promise.all([
+                    Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true } }).lean().then(filterDebtOrders),
+                    Payment.find({ writtenOff: { $ne: true }, refunded: { $ne: true }, isDeleted: { $ne: true } }).lean()
+                ]);
+            }
 
             const stats = calculateFinanceStats({
                 orders,
                 payments,
                 expenses,
                 products,
-                debtOrders: filterDebtOrders(debtOrdersAll),
-                debtPayments: debtPaymentsAll
+                debtOrders,
+                debtPayments,
+                debtSummary
             });
 
             const orderCount = orders.filter(o => (o.items || []).length > 0).length;
@@ -115,6 +130,8 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
 
             const response = {
                 period,
+                month,
+                year,
                 startDate,
                 endDate,
                 dateRange: {
@@ -162,22 +179,32 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
 
             const range = getQueryDateRange(startDate, endDate);
 
-            const [orders, payments, products, expenses, debtOrdersAll, debtPaymentsAll] = await Promise.all([
-                Order.find({ status: 'Teslim Edildi', ...range.dateFilter }).lean(),
-                Payment.find({ ...range.dateFilter, writtenOff: { $ne: true } }).lean(),
+            const [orders, payments, products, expenses, debtSummaryRaw] = await Promise.all([
+                Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true }, ...range.dateFilter }).lean(),
+                Payment.find({ ...range.dateFilter, writtenOff: { $ne: true }, isDeleted: { $ne: true } }).lean(),
                 Product.find().lean(),
-                Expense.find(range.dateFilter).lean(),
-                Order.find({ status: 'Teslim Edildi' }).lean(),
-                Payment.find({ writtenOff: { $ne: true } }).lean()
+                Expense.find({ ...range.dateFilter, isDeleted: { $ne: true } }).lean(),
+                loadDebtSummary({ Order, Payment })
             ]);
+
+            let debtSummary = debtSummaryRaw;
+            let debtOrders;
+            let debtPayments;
+            if (!debtSummary) {
+                [debtOrders, debtPayments] = await Promise.all([
+                    Order.find({ status: 'Teslim Edildi', isDeleted: { $ne: true } }).lean().then(filterDebtOrders),
+                    Payment.find({ writtenOff: { $ne: true }, refunded: { $ne: true }, isDeleted: { $ne: true } }).lean()
+                ]);
+            }
 
             const stats = calculateFinanceStats({
                 orders,
                 payments,
                 expenses,
                 products,
-                debtOrders: filterDebtOrders(debtOrdersAll),
-                debtPayments: debtPaymentsAll
+                debtOrders,
+                debtPayments,
+                debtSummary
             });
             const productSales = summarizeProductSales({
                 orders,
@@ -186,7 +213,9 @@ module.exports = ({ Order, Product, Payment, Expense }) => {
             const productCosts = new Map();
 
             productSales.forEach((sale) => {
-                const key = `${sale.productId || ''}::${sale.productName || 'Ürün'}`;
+                const key = sale.productId
+                    ? `id:${sale.productId}`
+                    : `name:${sale.productName || 'Ürün'}`;
                 let entry = productCosts.get(key);
                 if (!entry) {
                     entry = {

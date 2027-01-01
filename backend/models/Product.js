@@ -7,7 +7,7 @@ const ProductSchema = new mongoose.Schema({
   salePrice: { type: Number, default: 0 }, // Satış Fiyatı
   stock: { type: Number, default: 0 },
   unit: { type: String, default: 'Adet' }
-});
+}, { timestamps: true });
 
 ProductSchema.index({ name: 1 });
 

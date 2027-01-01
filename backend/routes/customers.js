@@ -1,5 +1,6 @@
 const express = require('express');
 const {
+    createHttpError,
     requireObjectId,
     requireString,
     optionalString,
@@ -9,10 +10,39 @@ const { getPagination, buildPaginatedResponse } = require('../utils/pagination')
 const { calculateCustomerDebts, filterDebtOrders } = require('../utils/debtHelpers');
 const { withKeyedMutex } = require('../utils/keyedMutex');
 const { respondWithError } = require('../utils/routeErrors');
+const { normalizePhone } = require('../utils/phone');
+const { recordChange } = require('../utils/changeLog');
 const { schemas, validateBody } = require('../validation');
 
-module.exports = ({ Customer, Order, Payment }) => {
+const duplicatePhoneError = () => {
+    const err = new Error('Bu telefon numarası ile kayıtlı müşteri bulunmaktadır.');
+    err.status = 409;
+    return err;
+};
+
+const isDuplicateKeyError = (err) => err?.code === 11000;
+
+const parsePhone = (value) => {
+    const phone = requireString(value, 'Telefon');
+    const phoneNormalized = normalizePhone(phone);
+    if (!phoneNormalized) {
+        throw createHttpError(400, 'Telefon numarası en az bir rakam içermelidir');
+    }
+    return { phone, phoneNormalized };
+};
+
+module.exports = ({ Customer, Order, Payment, ChangeLog }) => {
     const router = express.Router();
+
+    const ensureUniquePhone = async (phoneNormalized, excludeId) => {
+        if (!phoneNormalized) return;
+        if (typeof Customer.findOne !== 'function') return;
+        const query = excludeId
+            ? { phoneNormalized, _id: { $ne: excludeId } }
+            : { phoneNormalized };
+        const existing = await Customer.findOne(query);
+        if (existing) throw duplicatePhoneError();
+    };
 
     router.get('/', async (req, res, next) => {
         try {
@@ -45,15 +75,34 @@ module.exports = ({ Customer, Order, Payment }) => {
 
     router.post('/', validateBody(schemas.customerCreate), async (req, res, next) => {
         try {
+            const { phone, phoneNormalized } = parsePhone(req.body.phone);
+            await ensureUniquePhone(phoneNormalized);
             const customerData = {
                 name: requireString(req.body.name, 'Müşteri adı'),
-                phone: requireString(req.body.phone, 'Telefon'),
+                phone,
+                phoneNormalized,
                 address: req.body.address === undefined ? '' : optionalString(req.body.address, 'Adres'),
                 note: req.body.note === undefined ? '' : optionalString(req.body.note, 'Not')
             };
-            const newCustomer = await new Customer(customerData).save();
+            let newCustomer;
+            try {
+                newCustomer = await new Customer(customerData).save();
+            } catch (err) {
+                if (isDuplicateKeyError(err)) throw duplicatePhoneError();
+                throw err;
+            }
+            await recordChange({
+                ChangeLog,
+                entityType: 'Customer',
+                entityId: newCustomer?._id,
+                action: 'create',
+                before: null,
+                after: newCustomer,
+                requestId: req.requestId
+            });
             res.json(newCustomer);
         } catch (err) {
+            if (isDuplicateKeyError(err)) return respondWithError(duplicatePhoneError(), res, next);
             respondWithError(err, res, next);
         }
     });
@@ -63,14 +112,36 @@ module.exports = ({ Customer, Order, Payment }) => {
             const id = requireObjectId(req.params.id, 'müşteri kimliği');
             const update = {};
             if (req.body.name !== undefined) update.name = requireString(req.body.name, 'Müşteri adı');
-            if (req.body.phone !== undefined) update.phone = requireString(req.body.phone, 'Telefon');
+            if (req.body.phone !== undefined) {
+                const { phone, phoneNormalized } = parsePhone(req.body.phone);
+                await ensureUniquePhone(phoneNormalized, id);
+                update.phone = phone;
+                update.phoneNormalized = phoneNormalized;
+            }
             if (req.body.address !== undefined) update.address = optionalString(req.body.address, 'Adres');
             if (req.body.note !== undefined) update.note = optionalString(req.body.note, 'Not');
 
-            const updatedCustomer = await Customer.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
+            const before = await Customer.findById(id);
+            let updatedCustomer;
+            try {
+                updatedCustomer = await Customer.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
+            } catch (err) {
+                if (isDuplicateKeyError(err)) throw duplicatePhoneError();
+                throw err;
+            }
             if (!updatedCustomer) return res.status(404).json({ error: 'Müşteri bulunamadı' });
+            await recordChange({
+                ChangeLog,
+                entityType: 'Customer',
+                entityId: id,
+                action: 'update',
+                before,
+                after: updatedCustomer,
+                requestId: req.requestId
+            });
             res.json(updatedCustomer);
         } catch (err) {
+            if (isDuplicateKeyError(err)) return respondWithError(duplicatePhoneError(), res, next);
             respondWithError(err, res, next);
         }
     });
@@ -81,8 +152,8 @@ module.exports = ({ Customer, Order, Payment }) => {
 
             const result = await withKeyedMutex(`customer:${customerId}`, async () => {
                 const [rawOrders, payments] = await Promise.all([
-                    Order.find({ customerId, status: 'Teslim Edildi' }).lean(),
-                    Payment.find({ customerId, writtenOff: { $ne: true } }).lean()
+                    Order.find({ customerId, isDeleted: { $ne: true } }).lean(),
+                    Payment.find({ customerId, writtenOff: { $ne: true }, refunded: { $ne: true }, isDeleted: { $ne: true } }).lean()
                 ]);
                 const debtMap = calculateCustomerDebts(filterDebtOrders(rawOrders), payments);
                 const remaining = debtMap[customerId]?.remaining || 0;
@@ -93,7 +164,7 @@ module.exports = ({ Customer, Order, Payment }) => {
 
                 const [hasOrders, hasPayments] = await Promise.all([
                     Order.exists({ customerId }),
-                    Payment.exists({ customerId, writtenOff: { $ne: true } })
+                    Payment.exists({ customerId })
                 ]);
                 if (hasOrders || hasPayments) {
                     return { status: 400, body: { error: 'Bu müşteriye ait sipariş veya ödeme kayıtları bulunduğu için silinemez.' } };

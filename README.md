@@ -46,6 +46,10 @@ TZ=Europe/Istanbul
 # Log rotation (varsayılan: 5 MB, 5 eski dosya)
 # LOG_MAX_BYTES=5242880
 # LOG_MAX_FILES=5
+# MongoDB transaction zorunluluğu. Production'da varsayılan olarak açıktır.
+# REQUIRE_TRANSACTIONS=true
+# Yalnızca geliştirme/test ortamında standalone MongoDB'ye açıkça izin verir.
+# ALLOW_STANDALONE_TRANSACTIONS=false
 ```
 
 `frontend/.env`:
@@ -103,6 +107,7 @@ backend/
   utils/                 # Tarih, rapor, pagination ve transaction helper'ları
   tests/                 # Backend testleri
   backup-database.js     # JSON yedekleme script'i
+  scripts/data-integrity.js # Veri bütünlüğü denetimi ve güvenli onarım
   DATABASE_MANAGEMENT.md # Veritabanı ve yedekleme notları
 frontend/
   src/pages/             # Sipariş, müşteri, ürün, cari, finans, rapor
@@ -125,6 +130,9 @@ ecosystem.config.js      # PM2 tek instance (fork) yapılandırması
 - Uygulama logları `backend/logs/` altında yazılır ve boyut bazlı rotate edilir (`LOG_MAX_BYTES`, `LOG_MAX_FILES`).
 - `npm run dev` MongoDB'yi PATH'ten veya standart kurulum klasöründen bulur; doğrudan başlatma gerektiğinde verileri `~/.yigit-su-panel/mongodb` altında tutar.
 - Açılış yedeğini kapatmak için `BACKUP_ON_START=false` kullanılabilir.
+- Veri bütünlüğü taraması: `npm --prefix backend run db:check`; güvenli telefon normalizasyonu onarımı için `npm --prefix backend run db:check:fix`.
+- Index senkronizasyonu: `npm --prefix backend run db:indexes`.
+- Production ortamında MongoDB replica set/Atlas kullanılması önerilir; transaction desteği yoksa uygulama `REQUIRE_TRANSACTIONS=true` (production varsayılanı) ile başlamaz. Geliştirme/test standalone ortamında `ALLOW_STANDALONE_TRANSACTIONS=true` veya `REQUIRE_TRANSACTIONS=false` açıkça belirtilebilir.
 - Sağlık kontrolü: `GET http://localhost:5000/api/health`
 
 Ayrıntılar için `backend/DATABASE_MANAGEMENT.md` dosyasına bakın.

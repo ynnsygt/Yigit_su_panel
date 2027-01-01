@@ -10,7 +10,9 @@
     "db:backup": "node backup-database.js",
     "db:restore": "node restore-database.js",
     "db:restore:dry-run": "node restore-database.js --latest --dry-run",
-    "db:indexes": "node scripts/ensure-indexes.js"
+    "db:indexes": "node scripts/ensure-indexes.js",
+    "db:check": "node scripts/data-integrity.js",
+    "db:check:fix": "node scripts/data-integrity.js --fix"
   },
   "keywords": [],
   "author": "",

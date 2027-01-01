@@ -1,6 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getLocalDateString, parseLocalDate, getLocalDayRange, getMsUntilTime } = require('../utils/dateHelpers');
+const {
+  getLocalDateString,
+  parseLocalDate,
+  combineLocalDateAndTime,
+  getLocalDayRange,
+  getMsUntilTime
+} = require('../utils/dateHelpers');
 
 test('getLocalDateString formats YYYY-MM-DD', () => {
   const date = new Date(2026, 1, 4, 10, 30, 0, 0);
@@ -14,6 +20,18 @@ test('parseLocalDate returns day start/end', () => {
   assert.equal(start.getMinutes(), 0);
   assert.equal(end.getHours(), 23);
   assert.equal(end.getMinutes(), 59);
+});
+
+test('combineLocalDateAndTime keeps the supplied clock time on the selected day', () => {
+  const source = new Date(2026, 4, 6, 14, 35, 20, 123);
+  const combined = combineLocalDateAndTime('2000-01-01', source);
+  assert.equal(combined.getFullYear(), 2000);
+  assert.equal(combined.getMonth(), 0);
+  assert.equal(combined.getDate(), 1);
+  assert.equal(combined.getHours(), 14);
+  assert.equal(combined.getMinutes(), 35);
+  assert.equal(combined.getSeconds(), 20);
+  assert.equal(combined.getMilliseconds(), 123);
 });
 
 test('getLocalDayRange returns expected bounds', () => {

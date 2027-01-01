@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Search, FileDown, Banknote, FileText, Trash2, X, History, CreditCard, ChevronLeft, ChevronRight } from 'lucide-react';
 import { LoadingSpinner, ConfirmationModal, Toast, PrintHeader, ErrorState } from '../components/shared';
 import { getApiErrorMessage } from '../utils/apiError';
 import { API_URL } from '../config';
-import { formatCurrencyForExcel, formatDateTimeForExcel } from '../utils/formatters';
+import { formatCurrencyForExcel, formatDateTimeForExcel, formatDisplayDate, formatDisplayDateTime } from '../utils/formatters';
 import { exportSectionedExcelWithToast, addSummarySection, addFilterInfo } from '../utils/excelTemplates';
 import { getLocalDateString, roundMoney } from '../utils/appHelpers';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -12,6 +12,15 @@ import { useServerClock } from '../hooks/useServerClock';
 import { useToast } from '../hooks/useToast';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useLatestRequest } from '../hooks/useLatestRequest';
+
+const getEmptyManualDebtData = (date = getLocalDateString()) => ({
+    customerId: '',
+    customerName: '',
+    phone: '',
+    amount: '',
+    date,
+    description: ''
+});
 
 const Debts = () => {
     const { serverDate } = useServerClock();
@@ -30,6 +39,7 @@ const Debts = () => {
     } = useConfirmation();
     const [debtors, setDebtors] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [isRefreshing, setIsRefreshing] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [loadError, setLoadError] = useState('');
     const [page, setPage] = useState(1);
@@ -52,6 +62,8 @@ const Debts = () => {
     const debouncedSearch = useDebouncedValue(search, 300);
     const nextDebtsRequest = useLatestRequest();
     const nextCustomerSearchRequest = useLatestRequest();
+    const nextDetailRequest = useLatestRequest();
+    const hasLoadedRef = useRef(false);
 
     const handleExportDebtorsToExcel = async () => {
       try {
@@ -103,7 +115,8 @@ const Debts = () => {
 
     const fetchDebts = useCallback(async (selectedPage, searchTerm) => { 
         const isLatest = nextDebtsRequest();
-        setIsLoading(true); 
+        if (!hasLoadedRef.current) setIsLoading(true);
+        else setIsRefreshing(true);
         setLoadError('');
         try { 
             const params = { page: selectedPage, limit: 20 };
@@ -120,12 +133,16 @@ const Debts = () => {
                     ? list.reduce((sum, item) => sum + (item.totalDebt || 0), 0)
                     : (payload.totalReceivable ?? list.reduce((sum, item) => sum + (item.totalDebt || 0), 0))
             );
+            hasLoadedRef.current = true;
         } catch(err) { 
             if (!isLatest()) return;
             console.error(err); 
             setLoadError(getApiErrorMessage(err, 'Borçlar yüklenemedi'));
         } finally { 
-            if (isLatest()) setIsLoading(false); 
+            if (isLatest()) {
+                setIsLoading(false);
+                setIsRefreshing(false);
+            }
         } 
     }, [nextDebtsRequest]);
     useEffect(() => { fetchDebts(page, debouncedSearch); }, [page, debouncedSearch, fetchDebts]);
@@ -141,6 +158,7 @@ const Debts = () => {
         if (!payAmount || !selectedDebtor) { showToastMessage("Lütfen tutar giriniz.", "error"); return; }
         const amount = roundMoney(parseFloat(payAmount));
         if (!Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli bir tutar giriniz.", "error"); return; }
+        if (payDate && serverDate && payDate > serverDate) { showToastMessage("Gelecek bir tarih seçilemez.", "error"); return; }
         setIsSubmitting(true);
         try { 
             const payload = { customerId: selectedDebtor._id, amount, method: payMethod };
@@ -181,7 +199,7 @@ const Debts = () => {
         ['Toplam Borç Kaydı', formatCurrencyForExcel(totalDebtRecords)],
         ['Toplam Tahsilat', formatCurrencyForExcel(totalPayments)],
         ['Toplam Kalan Borç', formatCurrencyForExcel(selectedDebtor.totalDebt || 0)],
-        ['Rapor Tarihi', new Date().toLocaleDateString('tr-TR')]
+        ['Rapor Tarihi', formatDisplayDate(new Date())]
       ];
 
             const sections = [
@@ -206,12 +224,16 @@ const Debts = () => {
     };
 
     const openDetailModal = async (debtor) => {
+        const isLatest = nextDetailRequest();
         setSelectedDebtor(debtor);
+        setDebtDetails([]);
         try { 
             const res = await axios.get(`${API_URL}/api/debts/detail/${debtor._id}`); 
+            if (!isLatest()) return;
             setDebtDetails(res.data); 
             setShowDetailModal(true); 
         } catch (err) { 
+            if (!isLatest()) return;
             console.error(err);
             showToastMessage(getApiErrorMessage(err, 'Borç detayı yüklenemedi'), 'error');
         }
@@ -252,10 +274,12 @@ const Debts = () => {
         setIsSubmitting(true);
         try {
             const response = await axios.delete(`${API_URL}/api/debts/${debtor._id}`);
-            const writtenOffAmount = response.data?.writtenOffAmount ?? debtor.totalDebt;
-            
+            const refundedAmount = response.data?.refundedAmount ?? 0;
+            const refundedText = refundedAmount > 0
+                ? ` ${formatCurrencyForExcel(refundedAmount)} iade gideri oluşturuldu.`
+                : '';
             fetchDebts(page, debouncedSearch);
-            showToastMessage(`${debtor.name} müşterisinin borcu silindi ve ${formatCurrencyForExcel(writtenOffAmount)} gider olarak eklendi`, "success");
+            showToastMessage(`${debtor.name} müşterisinin borcu kapatıldı.${refundedText}`, "success");
         } catch (err) {
             showToastMessage(getApiErrorMessage(err, "Borç silme başarısız"), "error");
         } finally {
@@ -268,11 +292,17 @@ const Debts = () => {
         if(!manualDebtData.customerId || !manualDebtData.amount) { showToastMessage("Lütfen müşteri seçin ve tutar girin", "error"); return; }
         const amount = roundMoney(parseFloat(manualDebtData.amount));
         if (!Number.isFinite(amount) || amount <= 0) { showToastMessage("Lütfen geçerli bir tutar girin", "error"); return; }
+        if (manualDebtData.date && serverDate && manualDebtData.date > serverDate) { showToastMessage("Gelecek bir tarih seçilemez.", "error"); return; }
         setIsSubmitting(true);
         try {
-            await axios.post(`${API_URL}/api/debts/manual`, {
-                customerId: manualDebtData.customerId, customerName: manualDebtData.customerName, amount, date: manualDebtData.date, description: manualDebtData.description
-            });
+            const payload = {
+                customerId: manualDebtData.customerId,
+                customerName: manualDebtData.customerName,
+                amount,
+                description: manualDebtData.description
+            };
+            if (manualDebtData.date) payload.date = manualDebtData.date;
+            await axios.post(`${API_URL}/api/debts/manual`, payload);
             closeManualDebtModal();
             fetchDebts(1, debouncedSearch); 
             setPage(1);
@@ -284,28 +314,31 @@ const Debts = () => {
         }
     };
 
-    const getEmptyManualDebtData = () => ({
-        customerId: '',
-        customerName: '',
-        phone: '',
-        amount: '',
-        date: serverDate || getLocalDateString(),
-        description: ''
-    });
-
     const openManualDebtModal = () => {
-        setManualDebtData(getEmptyManualDebtData());
+        setManualDebtData(getEmptyManualDebtData(serverDate));
         setCustomerSearch('');
         setShowCustomerResults(false);
         setShowManualDebtModal(true);
     };
 
-    const closeManualDebtModal = () => {
+    const closeManualDebtModal = useCallback(() => {
         setShowManualDebtModal(false);
         setManualDebtData(getEmptyManualDebtData());
         setCustomerSearch('');
         setShowCustomerResults(false);
-    };
+    }, []);
+
+    useEffect(() => {
+        if (!showManualDebtModal && !showPayModal && !showDetailModal) return undefined;
+        const handleEsc = (e) => {
+            if (e.key !== 'Escape') return;
+            if (showManualDebtModal) closeManualDebtModal();
+            else if (showPayModal) setShowPayModal(false);
+            else if (showDetailModal) setShowDetailModal(false);
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [showManualDebtModal, showPayModal, showDetailModal, closeManualDebtModal]);
 
     const handleCustomerSearchChange = (value) => {
         setCustomerSearch(value);
@@ -331,9 +364,9 @@ const Debts = () => {
             try {
                 const res = await axios.get(`${API_URL}/api/customers`, { params: { search: debouncedCustomerSearch } });
                 if (!isLatest()) return;
-                const term = debouncedCustomerSearch.toLowerCase();
+                const term = debouncedCustomerSearch.toLocaleLowerCase('tr-TR');
                 setFilteredCustomerSearch(
-                    res.data.filter(c => (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term))
+                    res.data.filter(c => (c.name || '').toLocaleLowerCase('tr-TR').includes(term) || (c.phone || '').toLocaleLowerCase('tr-TR').includes(term))
                 );
             } catch (err) {
                 if (!isLatest()) return;
@@ -343,10 +376,10 @@ const Debts = () => {
         searchCustomers();
     }, [debouncedCustomerSearch, nextCustomerSearchRequest]);
     
-    if (isLoading) return <div className="ml-64 bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
+    if (isLoading && !hasLoadedRef.current) return <div className="bg-gray-900 min-h-screen"><LoadingSpinner /></div>;
 
     return (
-        <div className="p-8 ml-64 min-h-screen bg-gray-900 text-white print:ml-0 print:p-0 print:bg-white print:text-black">
+        <div className="p-4 md:p-8 min-h-screen bg-gray-900 text-white print:p-0 print:bg-white print:text-black">
             {toast && <Toast message={toast.message} type={toast.type} onClose={closeToast} />}
             <PrintHeader title="ALACAK (BORÇLULAR) LİSTESİ" />
             <div className="flex justify-between items-center mb-6 no-print">
@@ -368,6 +401,7 @@ const Debts = () => {
             <div className="mb-6 relative no-print">
                 <Search className="absolute left-3 top-3 text-gray-500" size={20}/>
                 <input type="text" className="w-full md:w-1/3 bg-gray-800 border border-gray-700 text-white p-3 pl-10 rounded-lg outline-none" placeholder="Borçlu müşteri ara..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }}/>
+                {isRefreshing && <span className="ml-3 text-xs text-gray-400">Yükleniyor...</span>}
             </div>
             <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-lg overflow-hidden print:bg-white print:border-none print:shadow-none">
                 <div className="max-h-[520px] overflow-auto print:max-h-none print:overflow-visible">
@@ -392,7 +426,7 @@ const Debts = () => {
                                         <div className="flex justify-end gap-2 no-print">
                                             <button onClick={() => openDetailModal(debtor)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2"><FileText size={14}/> Detay</button>
                                             <button onClick={() => openPayModal(debtor)} className="bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2"><Banknote size={14}/> Tahsilat</button>
-                                            <button onClick={() => handleDeleteDebt(debtor)} className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2" title="Borcu sil ve gider olarak kaydet"><Trash2 size={14}/> Sil</button>
+                                            <button onClick={() => handleDeleteDebt(debtor)} className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-2" title="Borcu kapat (satış iptal, stok iadesi, tahsilatlar iade)"><Trash2 size={14}/> Kapat</button>
                                         </div>
                                         <span className="hidden print:inline">-</span>
                                     </td>
@@ -411,11 +445,11 @@ const Debts = () => {
             )}
 
             {showManualDebtModal && (
-                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print">
-                    <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-[500px] shadow-2xl animate-fade-in-down" onClick={e => e.stopPropagation()}>
+                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print p-4" onClick={closeManualDebtModal}>
+                    <div role="dialog" aria-modal="true" aria-label="Manuel borç ekle" className="bg-gray-800 p-6 md:p-8 rounded-xl border border-gray-600 w-full max-w-[500px] max-h-[90vh] overflow-y-auto shadow-2xl animate-fade-in-down" onClick={e => e.stopPropagation()}>
                         <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4">
                             <h3 className="text-xl font-bold text-white flex items-center gap-2"><History className="text-orange-400"/> Geçmişe Yönelik Borç Ekle</h3>
-                            <button onClick={closeManualDebtModal} className="text-gray-400 hover:text-white"><X size={24}/></button>
+                            <button onClick={closeManualDebtModal} aria-label="Manuel borç penceresini kapat" className="text-gray-400 hover:text-white"><X size={24}/></button>
                         </div>
                         <div className="space-y-4">
                             <div className="relative">
@@ -433,7 +467,7 @@ const Debts = () => {
                             </div>
                             <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Telefon (Otomatik)</label><input type="text" disabled className="w-full bg-gray-900/50 border border-gray-700 text-gray-400 p-2.5 rounded-lg cursor-not-allowed" value={manualDebtData.phone || '-'} /></div>
                             <div className="grid grid-cols-2 gap-4">
-                                <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tarih</label><input type="date" className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500" value={manualDebtData.date} onChange={e => setManualDebtData({...manualDebtData, date: e.target.value})} /></div>
+                                <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tarih</label><input type="date" max={serverDate || undefined} className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500" value={manualDebtData.date} onChange={e => setManualDebtData({...manualDebtData, date: e.target.value})} /></div>
                                 <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Tutar (TL)</label><input type="number" min="0" step="0.01" placeholder="0.00" className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500 font-bold text-lg" value={manualDebtData.amount} onChange={e => setManualDebtData({...manualDebtData, amount: e.target.value})} /></div>
                             </div>
                             <div><label className="block text-xs text-gray-400 mb-1 font-bold uppercase">Açıklama (Opsiyonel)</label><input type="text" placeholder="Örn: 2025 Devir Bakiyesi, Elden Borç vb." className="w-full bg-gray-700 border border-gray-600 text-white p-2.5 rounded-lg outline-none focus:border-blue-500" value={manualDebtData.description} onChange={e => setManualDebtData({...manualDebtData, description: e.target.value})} /></div>
@@ -447,12 +481,12 @@ const Debts = () => {
             )}
 
             {showPayModal && selectedDebtor && (
-                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print">
-                    <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 w-96 shadow-2xl">
+                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print p-4" onClick={() => setShowPayModal(false)}>
+                    <div role="dialog" aria-modal="true" aria-label="Borç tahsilatı" className="bg-gray-800 p-6 md:p-8 rounded-xl border border-gray-600 w-full max-w-sm shadow-2xl" onClick={e => e.stopPropagation()}>
                         <h3 className="text-xl font-bold mb-2 text-white">Tahsilat Girişi</h3>
                         <p className="text-gray-400 mb-6 text-sm">Müşteri: <span className="text-blue-400 font-bold">{selectedDebtor.name}</span></p>
                         <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödenen Tutar (TL)</label><input type="number" autoFocus min="0" step="0.01" className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded text-xl font-bold focus:border-green-500 outline-none" placeholder="0.00" value={payAmount} onChange={e => setPayAmount(e.target.value)} onFocus={e => e.target.select()}/></div>
-                        <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödeme Tarihi</label><input type="date" className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none focus:border-green-500" value={payDate} onChange={e => setPayDate(e.target.value)}/></div>
+                        <div className="mb-4"><label className="block text-xs text-gray-500 mb-1">Ödeme Tarihi</label><input type="date" max={serverDate || undefined} className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none focus:border-green-500" value={payDate} onChange={e => setPayDate(e.target.value)}/></div>
                         <div className="mb-6"><label className="block text-xs text-gray-500 mb-1">Ödeme Yöntemi</label><select className="w-full bg-gray-700 border border-gray-500 text-white p-3 rounded outline-none" value={payMethod} onChange={e => setPayMethod(e.target.value)}><option value="Nakit">💵 Nakit</option><option value="IBAN">🏦 IBAN / Havale</option><option value="K.Kartı">💳 Kredi Kartı</option></select></div>
                         <div className="flex gap-3"><button onClick={handlePayment} disabled={isSubmitting} className="flex-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3 rounded-lg font-bold">{isSubmitting ? 'Kaydediliyor...' : 'ONAYLA'}</button><button onClick={() => setShowPayModal(false)} className="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-3 rounded-lg">İptal</button></div>
                     </div>
@@ -460,13 +494,13 @@ const Debts = () => {
             )}
 
             {showDetailModal && selectedDebtor && (
-                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print" onClick={() => setShowDetailModal(false)}>
-                    <div className="bg-gray-800 w-[800px] max-h-[80vh] rounded-xl border border-gray-600 shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
+                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 no-print p-4" onClick={() => setShowDetailModal(false)}>
+                    <div role="dialog" aria-modal="true" aria-label="Hesap ekstresi" className="bg-gray-800 w-full max-w-[800px] max-h-[85vh] rounded-xl border border-gray-600 shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
                         <div className="p-6 border-b border-gray-700 flex justify-between items-center">
                             <div><h3 className="text-2xl font-bold text-white">Hesap Ekstresi</h3><p className="text-blue-400 text-sm mt-1">{selectedDebtor.name}</p></div>
                             <div className="flex gap-2">
                                 <button onClick={handleExportDebtDetailsToExcel} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium"><FileDown size={18}/> Excel İndir</button>
-                                <button onClick={() => setShowDetailModal(false)} className="bg-gray-700 hover:bg-gray-600 p-2 rounded-full"><X size={20}/></button>
+                                <button onClick={() => setShowDetailModal(false)} aria-label="Hesap ekstresi penceresini kapat" className="bg-gray-700 hover:bg-gray-600 p-2 rounded-full"><X size={20}/></button>
                             </div>
                         </div>
                         <div className="p-6 overflow-y-auto">
@@ -475,14 +509,14 @@ const Debts = () => {
                                 <tbody className="divide-y divide-gray-700">
                                     {debtDetails.map((item, idx) => (
                                         <tr key={idx} className="hover:bg-gray-750 group">
-                                            <td className="py-3 align-top text-gray-300">{new Date(item.date).toLocaleDateString()} {new Date(item.date).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</td>
+                                            <td className="py-3 align-top text-gray-300">{formatDisplayDateTime(item.date)}</td>
                                             <td className="py-3 align-top"><span className={`px-2 py-1 rounded text-xs font-bold ${item.isDebt ? 'bg-red-900/50 text-red-300' : 'bg-green-900/50 text-green-300'}`}>{item.type}</span></td>
                                             <td className="py-3 align-top text-gray-300">{item.description}</td>
                                             <td className={`py-3 align-top text-right font-bold ${item.isDebt ? 'text-red-400' : 'text-green-400'}`}>{item.isDebt ? '+' : '-'}{formatCurrencyForExcel(item.amount)}</td>
                                             <td className="py-3 text-center">
                                                 {!item.isDebt && item._id && (
-                                                    <button onClick={() => handleDeletePayment(item._id)} className="bg-red-600 hover:bg-red-700 text-white p-2 rounded text-xs font-bold transition-colors" title="Tahsilat kaydını sil">
-                                                        <Trash2 size={16}/>
+                                                    <button onClick={() => handleDeletePayment(item._id)} aria-label="Tahsilat kaydını sil" className="bg-red-600 hover:bg-red-700 text-white p-2 rounded text-xs font-bold transition-colors" title="Tahsilat kaydını sil">
+                                                        <Trash2 size={16} aria-hidden="true"/>
                                                     </button>
                                                 )}
                                             </td>
@@ -505,9 +539,10 @@ const Debts = () => {
             />
             <ConfirmationModal
                 isOpen={deleteDebtConfirmation.show}
-                message={`⚠️ ${deleteDebtConfirmation.data?.name} müşterisinin ${formatCurrencyForExcel(deleteDebtConfirmation.data?.totalDebt)} borcunu silmek istediğinize emin misiniz?\n\n• Borç silinecek\n• Ürün stoğa eklenmeyecek\n• Tutar gider olarak kaydedilecek\n\nBu işlem geri alınamaz!`}
+                message={`⚠️ ${deleteDebtConfirmation.data?.name} müşterisinin ${formatCurrencyForExcel(deleteDebtConfirmation.data?.totalDebt)} borcunu kapatmak istediğinize emin misiniz?\n\n• Borç siparişleri iptal edilecek\n• Ürünler stoğa iade edilecek\n• Yapılan tahsilatlar iade olarak işaretlenecek\n• Yalnızca iade edilen tahsilat tutarı için "İade" gideri oluşturulacak\n\nBu işlem geri alınamaz!`}
                 onConfirm={() => confirmDeleteDebtAction(confirmDeleteDebt)}
                 onCancel={cancelDeleteDebtConfirmation}
+                confirmLabel="Evet, Kapat"
             />
         </div>
     );

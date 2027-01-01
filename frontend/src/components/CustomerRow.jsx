@@ -33,8 +33,8 @@ const CustomerRow = ({ customer, index, onUpdateCustomer, onDeleteCustomer }) =>
       <td className="p-4 text-gray-400 text-sm italic max-w-xs truncate print:text-black print:whitespace-normal">{customer.note || '-'}</td>
       <td className="p-4 text-right no-print">
         <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button onClick={handleEditStart} className="p-1.5 text-blue-400 hover:bg-blue-900/50 rounded"><Edit size={18} /></button>
-            <button onClick={() => onDeleteCustomer(customer._id)} className="p-1.5 text-red-400 hover:bg-red-900/50 rounded"><Trash2 size={18} /></button>
+            <button onClick={handleEditStart} aria-label={`${customer.name} müşterisini düzenle`} title="Düzenle" className="p-1.5 text-blue-400 hover:bg-blue-900/50 rounded"><Edit size={18} aria-hidden="true" /></button>
+            <button onClick={() => onDeleteCustomer(customer._id)} aria-label={`${customer.name} müşterisini sil`} title="Sil" className="p-1.5 text-red-400 hover:bg-red-900/50 rounded"><Trash2 size={18} aria-hidden="true" /></button>
         </div>
       </td>
     </tr>

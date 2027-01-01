@@ -5,6 +5,7 @@ const IdempotencyKeySchema = new mongoose.Schema({
     status: { type: String, enum: ['pending', 'completed'], default: 'pending' },
     statusCode: Number,
     body: mongoose.Schema.Types.Mixed,
+    bodyHash: String,
     expiresAt: { type: Date, required: true }
 }, {
     timestamps: { createdAt: true, updatedAt: false }

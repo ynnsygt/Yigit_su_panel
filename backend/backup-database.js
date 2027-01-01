@@ -13,20 +13,45 @@ const {
     createBackupDocument,
     verifyBackupDocument,
     getBackupDir,
-    pruneBackupFiles
+    pruneBackupFiles,
+    acquireBackupLock
 } = require('./utils/backupHelpers');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/su_takip_db';
 
+async function readCollections(collections) {
+    let session = null;
+    try {
+        session = await mongoose.startSession();
+        session.startTransaction({ readConcern: { level: 'snapshot' } });
+        const collectionData = {};
+        for (const [name, model] of Object.entries(collections)) {
+            const query = model.find();
+            if (typeof query.session === 'function') query.session(session);
+            const data = await query.lean();
+            collectionData[name] = data;
+        }
+        await session.commitTransaction();
+        return collectionData;
+    } catch (error) {
+        if (session?.inTransaction?.()) {
+            await session.abortTransaction().catch(() => {});
+        }
+        const collectionData = {};
+        for (const [name, model] of Object.entries(collections)) {
+            collectionData[name] = await model.find().lean();
+        }
+        return collectionData;
+    } finally {
+        if (session) await session.endSession().catch(() => {});
+    }
+}
+
 async function backupDatabase() {
     let exitCode = 0;
+    let lock = null;
     try {
         console.log('💾 Veritabanı Yedekleme Işlemi Başlanıyor...\n');
-        
-        await mongoose.connect(MONGO_URI, {
-            serverSelectionTimeoutMS: 5000,
-        });
-        console.log('✅ MongoDB Bağlantısı Başarılı\n');
 
         const backupDir = getBackupDir();
         if (!fs.existsSync(backupDir)) {
@@ -34,12 +59,23 @@ async function backupDatabase() {
             console.log(`📁 Yedekleme klasörü oluşturuldu: ${backupDir}\n`);
         }
 
+        lock = await acquireBackupLock(backupDir);
+        if (!lock) {
+            console.log('ℹ️ Başka bir yedekleme işlemi zaten çalışıyor, bu çalışma atlanıyor.');
+            return;
+        }
+
+        await mongoose.connect(MONGO_URI, {
+            serverSelectionTimeoutMS: 5000,
+        });
+        console.log('✅ MongoDB Bağlantısı Başarılı\n');
+
         // Tarih formatı: YYYY-MM-DD_HH-mm-ss
         const now = new Date();
         const dateStr = now.toISOString().replace(/[:.]/g, '-').substring(0, 19);
         const backupFile = path.join(backupDir, `backup_${dateStr}.json`);
 
-        // Her koleksiyondan veri çek
+        // Her koleksiyondan tutarlı snapshot ile veri çek
         console.log('📤 Veriler yedekleniyor...\n');
 
         const collections = {
@@ -50,10 +86,8 @@ async function backupDatabase() {
             expenses: Expense
         };
 
-        const collectionData = {};
-        for (const [name, model] of Object.entries(collections)) {
-            const data = await model.find().lean();
-            collectionData[name] = data;
+        const collectionData = await readCollections(collections);
+        for (const [name, data] of Object.entries(collectionData)) {
             console.log(`✓ ${name}: ${data.length} kayıt yedeklendi`);
         }
 
@@ -105,6 +139,7 @@ async function backupDatabase() {
             console.error('\n📝 MongoDB çalışmıyor. Lütfen MongoDB servisini başlatın.');
         }
     } finally {
+        if (lock) await lock.release().catch(() => {});
         await mongoose.connection.close();
         process.exit(exitCode);
     }
